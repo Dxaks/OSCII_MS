@@ -9,6 +9,7 @@ import {
   startAssessmentAutosave,
 } from "../utilities/utility.js";
 import { renderLoginPage } from "./loginPage.js";
+import { clearAuthToken, getResultRemote } from "../app/backendApi.js";
 import { renderProcedureInfo } from "./procedureAssessmentInfo.js";
 import { getActiveAssessmentTime, updateBrowserSession } from "../session/session.js";
 import {
@@ -65,7 +66,26 @@ export function renderProcedurePage(
 
             <aside class="procedure-sidebar">
                 <button class="logout-btn moderator-logout-btn">
-                    Logout
+
+                      <svg xmlns="http://www.w3.org/2000/svg"
+                      width="20" height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round">
+
+                      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+                      <path d="M16 17l5-5-5-5"/>
+                      <path d="M21 12H9"/>
+
+                  </svg>
+
+                  <span>Logout</span>
+
+                  <span>${moderator.firstname}</span>
+
                 </button>
 
                 <header class="procedure-header">
@@ -110,32 +130,102 @@ export function renderProcedurePage(
         </div>
     `;
 
+  let stopAutosave = () => {};
+  let timer = null;
+  let isSubmitting = false;
+  const leaveForRevisionConflict = (error) => {
+    notyf.error(error.message);
+    clearInterval(timer);
+    stopAutosave();
+    if (error.status === 403) {
+      clearAuthToken();
+      renderLoginPage(container, station.id, type);
+      return;
+    }
+    renderProcedureInfo(container, station, moderator, type);
+  };
+
+  stopAutosave = startAssessmentAutosave(
+    result,
+    "procedure",
+    leaveForRevisionConflict,
+  );
+
   renderProcedureItems(
     container.querySelector(".procedure-items"),
     station,
     result,
+    leaveForRevisionConflict,
   );
-  let stopAutosave = startAssessmentAutosave(result);
-  let timer = null;
-  let isSubmitting = false;
+
   const submitAssessment = async () => {
     if (isSubmitting) return;
     isSubmitting = true;
     const previousResult = structuredClone(result);
+    const submissionStartedAt = Date.now();
     stopAutosave();
 
     try {
-      await withLoadingOverlay("Submitting assessment", async () => {
+      await withLoadingOverlay("Submitting and verifying assessment", async () => {
         formulateEachProcedureScore(station, result);
         procedureCompleted(result.id);
-        await syncResult(result);
+
+        let saveResponse = null;
+        let saveError = null;
+        try {
+          saveResponse = await syncResult(result, "procedure");
+        } catch (error) {
+          saveError = error;
+        }
+
+        if (saveError?.status === 403) throw saveError;
+
+        const remainingWait = Math.max(0, 2000 - (Date.now() - submissionStartedAt));
+        if (remainingWait > 0) {
+          await new Promise((resolve) => setTimeout(resolve, remainingWait));
+        }
+
+        let confirmedResult;
+        try {
+          const response = await getResultRemote(result.id);
+          confirmedResult = response?.result;
+        } catch (verificationError) {
+          // A successful PATCH response already contains the committed row.
+          if (saveResponse?.result?.status?.procedure === "completed") {
+            confirmedResult = saveResponse.result;
+          } else {
+            throw saveError || verificationError;
+          }
+        }
+
+        if (confirmedResult?.status?.procedure !== "completed") {
+          throw saveError || new Error(
+            "The server has not confirmed that this procedure assessment is submitted.",
+          );
+        }
+
+        Object.assign(result, confirmedResult);
 
         clearInterval(timer);
+        notyf.success(
+          saveError
+            ? "The server confirms this student's procedure assessment is already submitted. You can continue with the next student."
+            : "Procedure assessment submitted and verified successfully.",
+        );
         renderProcedureInfo(container, station, moderator, type);
       });
     } catch (error) {
       Object.assign(result, previousResult);
-      stopAutosave = startAssessmentAutosave(result);
+      if (error.status === 409 || error.status === 403) {
+        leaveForRevisionConflict(error);
+        return;
+      }
+
+      stopAutosave = startAssessmentAutosave(
+        result,
+        "procedure",
+        leaveForRevisionConflict,
+      );
       console.error("Failed to submit procedure assessment:", error);
       notyf.error(
         error instanceof TypeError
@@ -163,7 +253,7 @@ export function renderProcedurePage(
       async onConfirm() {
         try {
           await withLoadingOverlay("Saving assessment", async () => {
-            await syncResult(result);
+            await syncResult(result, "procedure");
 
             clearInterval(timer);
             stopAutosave();
@@ -171,7 +261,11 @@ export function renderProcedurePage(
             renderProcedureInfo(container, station, moderator, type);
           });
         } catch (error) {
-          console.error(error);
+          if (error.status === 409) {
+            leaveForRevisionConflict(error);
+          } else {
+            console.error(error);
+          }
         }
       },
     });
@@ -182,7 +276,7 @@ export function renderProcedurePage(
     showConfirmDialog({
       title: "Submit Assessment",
 
-      message: "Are you sure you to submit this assessment?",
+      message: "Confirm to submit and save this assessment.",
 
       onConfirm: submitAssessment,
     });
@@ -199,7 +293,7 @@ function calculateProcedureMarks(station, result) {
 
 
 
-function renderProcedureItems(container, station, result) {
+function renderProcedureItems(container, station, result, onRevisionConflict) {
     container.innerHTML = "";
 
     let itemNumber = 0;
@@ -262,12 +356,19 @@ function renderProcedureItems(container, station, result) {
     container,
     station,
     result,
-    document.querySelector(".answered-count")
+    document.querySelector(".answered-count"),
+    onRevisionConflict,
   );
 }
 
 
-function setupProcedureEvents(container, station, result, scoreDisplay) {
+function setupProcedureEvents(
+  container,
+  station,
+  result,
+  scoreDisplay,
+  onRevisionConflict,
+) {
     const radios = container.querySelectorAll(
         ".procedure-item input[type='radio']"
     );
@@ -292,8 +393,12 @@ function setupProcedureEvents(container, station, result, scoreDisplay) {
             const snapshot = structuredClone(result);
 
             try {
-                await syncResult(snapshot);
+                await syncResult(snapshot, "procedure");
             } catch (error) {
+                if (error.status === 409 || error.status === 403) {
+                  onRevisionConflict?.(error);
+                  return;
+                }
                 console.error("Failed to save procedure score:", error);
                 notyf.error(
                   error instanceof TypeError

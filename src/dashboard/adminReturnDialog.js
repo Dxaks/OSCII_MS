@@ -13,11 +13,21 @@ export function showAdminReturnDialog(onConfirm) {
   dialog.innerHTML = `
     <form class="admin-return-dialog-panel">
       <h2>Admin Verification</h2>
-      <p>Enter the admin password to return to the main menu.</p>
+      <p>Enter an admin username and password to return to the main menu.</p>
       <p><strong>Note: Only Admin can re-assign another procedure / question station.</strong></p>
 
       <label class="admin-return-field">
-        <span>Enter Administrator Password</span>
+        <span>Admin Username</span>
+        <input
+          type="text"
+          name="username"
+          autocomplete="username"
+          required
+        >
+      </label>
+
+      <label class="admin-return-field">
+        <span>Admin Password</span>
         <input
           type="password"
           name="password"
@@ -45,6 +55,7 @@ export function showAdminReturnDialog(onConfirm) {
   dialog.addEventListener("close", cleanup, { once: true });
 
   const form = dialog.querySelector(".admin-return-dialog-panel");
+  const usernameInput = form.querySelector('input[name="username"]');
   const passwordInput = dialog.querySelector('input[name="password"]');
   const errorText = dialog.querySelector(".admin-return-error");
   const cancelBtn = dialog.querySelector(".cancel-btn");
@@ -61,17 +72,20 @@ export function showAdminReturnDialog(onConfirm) {
     e.preventDefault();
     errorText.textContent = "";
 
-    const password = passwordInput.value.trim();
-    if (!password) {
-      errorText.textContent = "Admin password is required.";
+    const username = usernameInput.value.trim();
+    const password = passwordInput.value;
+    if (!username || !password) {
+      errorText.textContent = "Admin username and password are required.";
       return;
     }
 
     await withLoadingOverlay("Verifying admin", async () => {
-      const user = await validateUser("admin", password);
+      const user = await validateUser(username, password);
 
       if (!user || user.role !== "admin") {
-        errorText.textContent = "Invalid admin password.";
+        errorText.textContent = "Invalid admin username or password.";
+        passwordInput.value = "";
+        passwordInput.focus();
         return;
       }
 
@@ -85,5 +99,5 @@ export function showAdminReturnDialog(onConfirm) {
     closeDialog();
   });
 
-  passwordInput.focus();
+  usernameInput.focus();
 }

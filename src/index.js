@@ -4,10 +4,18 @@ import {
   retrieveUsers,
 } from "./app/localStorage.js";
 import { renderHomePage } from "./dashboard/homePage.js";
-import { hideLoadingOverlay, showLoadingOverlay } from "./utilities/utility.js";
+import {
+  hideLoadingOverlay,
+  showLoadingOverlay,
+  showNoticeDialog,
+} from "./utilities/utility.js";
 import "./style/default.css";
 import { renderLoginPage } from "./dashboard/loginPage.js";
-import { getAuthenticatedUser, clearAuthToken } from "./app/backendApi.js";
+import {
+  checkProcedureExaminerAccess,
+  getAuthenticatedUser,
+  clearAuthToken,
+} from "./app/backendApi.js";
 import { getUserById } from "./app/users.js";
 import { getStationById } from "./app/stationManager.js";
 import { createResultAndWait, getStudentResults } from "./app/result.js";
@@ -98,7 +106,7 @@ async function restoreAssessmentSession(session) {
             station.questions.length - 1,
           );
           applySavedTimer(result, "timeRemaining", session.timerDeadline);
-          await syncResult(result);
+          await syncResult(result, "question");
           renderQuestionPage(content, station, authenticatedUser, session.type, result);
           return;
         }
@@ -116,6 +124,8 @@ async function restoreAssessmentSession(session) {
         return;
       }
     } else {
+      await checkProcedureExaminerAccess(station.id);
+
       if (session.phase === "procedure-info") {
         renderProcedureInfo(content, station, authenticatedUser, session.type);
         return;
@@ -133,7 +143,7 @@ async function restoreAssessmentSession(session) {
           result.status?.procedure === "in-progress"
         ) {
           applySavedTimer(result, "procedureTimeRemaining", session.timerDeadline);
-          await syncResult(result);
+          await syncResult(result, "procedure");
           renderProcedurePage(content, station, student, authenticatedUser, result, session.type);
           return;
         }
@@ -148,6 +158,12 @@ async function restoreAssessmentSession(session) {
     console.error("Unable to restore the saved assessment session:", error);
     clearAuthToken();
     renderLoginPage(content, session.stationId, session.type);
+    if (error.status === 403) {
+      showNoticeDialog({
+        title: "Procedure Assignment Required",
+        message: error.message,
+      });
+    }
   }
 }
 

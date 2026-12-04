@@ -116,7 +116,7 @@ export function renderQuestionPage(
   renderQuestion(container.querySelector(".question-content"), station, result);
 
   renderNavigations(station, ".question-nav", result);
-  let stopAutosave = startAssessmentAutosave(result);
+  let stopAutosave = startAssessmentAutosave(result, "question");
 
   const navContainer = container.querySelector(".question-nav");
   navContainer.addEventListener("click", (e) => {
@@ -125,7 +125,7 @@ export function renderQuestionPage(
     if (!btn) return;
 
     result.currentQuestionIndex = Number(btn.dataset.index);
-    void syncResult(structuredClone(result)).catch((error) => {
+    void syncResult(structuredClone(result), "question").catch((error) => {
       console.error("Failed to save current question:", error);
     });
 
@@ -142,7 +142,7 @@ export function renderQuestionPage(
   nextQuestion.addEventListener("click", () => {
     if (result.currentQuestionIndex < station.questions.length - 1) {
       result.currentQuestionIndex++;
-      void syncResult(structuredClone(result)).catch((error) => {
+      void syncResult(structuredClone(result), "question").catch((error) => {
         console.error("Failed to save current question:", error);
       });
 
@@ -157,7 +157,7 @@ export function renderQuestionPage(
   prevQuestion.addEventListener("click", () => {
     if (result.currentQuestionIndex > 0) {
       result.currentQuestionIndex--;
-      void syncResult(structuredClone(result)).catch((error) => {
+      void syncResult(structuredClone(result), "question").catch((error) => {
         console.error("Failed to save current question:", error);
       });
 
@@ -172,6 +172,7 @@ export function renderQuestionPage(
   // Timer completion triggers scoring and marks the attempt as finished.
   let timer = null;
   let isSubmitting = false;
+  
   const submitAssessment = async () => {
     if (isSubmitting) return;
     isSubmitting = true;
@@ -182,14 +183,19 @@ export function renderQuestionPage(
       await withLoadingOverlay("Submitting assessment", async () => {
         const finalResult = formulateEachQuestionScore(station, result);
         questionCompleted(result.id);
-        await syncResult(result);
+        await syncResult(result, "question");
 
         clearInterval(timer);
         renderResultPage(container, user, station, finalResult, type);
+
+        setTimeout(() => {
+          renderLoginPage(container, station.id, type);
+        }, 2000)
+
       });
     } catch (error) {
       Object.assign(result, previousResult);
-      stopAutosave = startAssessmentAutosave(result);
+      stopAutosave = startAssessmentAutosave(result, "question");
       console.error("Failed to submit question assessment:", error);
       notyf.error(
         error instanceof TypeError
@@ -218,7 +224,7 @@ export function renderQuestionPage(
       async onConfirm() {
         try {
           await withLoadingOverlay("Saving assessment", async () => {
-            await syncResult(result);
+            await syncResult(result, "question");
             clearInterval(timer);
             stopAutosave();
 
@@ -336,7 +342,7 @@ function setupQuestionEvents(container, station, result) {
             const snapshot = structuredClone(result);
 
             try {
-                await syncResult(snapshot);
+                await syncResult(snapshot, "question");
             } catch (error) {
                 console.error("Failed to save student answer:", error);
                 notyf.error(

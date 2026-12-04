@@ -1,4 +1,8 @@
-import { getAllStations } from "../app/stationManager.js";
+import { loadBootstrapSnapshot } from "../app/backendApi.js";
+import {
+  getAllStations,
+  replaceStationsFromSnapshot,
+} from "../app/stationManager.js";
 import { clearSession } from "../session/session.js";
 import { renderHomePage } from "./homePage.js";
 import { renderLoginPage } from "./loginPage.js";
@@ -38,9 +42,18 @@ export function renderMainMenu(container) {
 
   const buttonContainer = section.querySelector(".main-menu-buttons");
 
-  const stations = Object.values(getAllStations());
+  const renderStationButtons = () => {
+    buttonContainer.replaceChildren();
+    const stations = Object.values(getAllStations());
 
-  stations.forEach((station) => {
+    if (stations.length === 0) {
+      const emptyMessage = document.createElement("p");
+      emptyMessage.textContent = "No stations are available.";
+      buttonContainer.appendChild(emptyMessage);
+      return;
+    }
+
+    stations.forEach((station) => {
     const procedureBtn = document.createElement("button");
 
     procedureBtn.className = "menu-btn procedure-btn";
@@ -61,9 +74,22 @@ export function renderMainMenu(container) {
 
     questionBtn.dataset.stationId = station.id;
 
-    buttonContainer.append(procedureBtn);
-    buttonContainer.append(questionBtn);
-  });
+      buttonContainer.append(procedureBtn);
+      buttonContainer.append(questionBtn);
+    });
+  };
+
+  buttonContainer.textContent = "Loading stations...";
+  loadBootstrapSnapshot()
+    .then((snapshot) => {
+      if (!container.contains(section)) return;
+      replaceStationsFromSnapshot(snapshot?.stations);
+      renderStationButtons();
+    })
+    .catch(() => {
+      // Keep the hydrated local snapshot available if the server is offline.
+      if (container.contains(section)) renderStationButtons();
+    });
 
   buttonContainer.addEventListener("click", (e) => {
     const btn = e.target.closest(".menu-btn");

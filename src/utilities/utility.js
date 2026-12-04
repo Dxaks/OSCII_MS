@@ -333,11 +333,32 @@ export function startProcedureTimer(result, station, timerElement, onTimeUp) {
 
 
 const resultSaveQueues = new Map();
+const resultRevisions = new Map();
+const resultRevisionConflicts = new Set();
 
-export function startAssessmentAutosave(result) {
+function getResultPhaseKey(resultId, phase) {
+  return `${resultId}:${phase}`;
+}
+
+function makeRevisionConflictError() {
+  const error = new Error(
+    "This assessment changed in another session. Reopen it to load the latest saved progress.",
+  );
+  error.status = 409;
+  return error;
+}
+
+export function startAssessmentAutosave(result, phase, onRevisionConflict) {
   const save = () => {
-    void syncResult(structuredClone(result)).catch((error) => {
-      console.error("Failed to autosave assessment progress:", error);
+    if (resultRevisionConflicts.has(getResultPhaseKey(result.id, phase))) return;
+
+    void syncResult(structuredClone(result), phase).catch((error) => {
+      if (error.status === 409 || error.status === 403) {
+        onRevisionConflict?.(error);
+        if (!onRevisionConflict) notyf.error(error.message);
+      } else {
+        console.error("Failed to autosave assessment progress:", error);
+      }
     });
   };
 
@@ -354,23 +375,67 @@ export function startAssessmentAutosave(result) {
   };
 }
 
-export function syncResult(result) {
-    const resultId = result.id;
-    const previousSave = resultSaveQueues.get(resultId) ?? Promise.resolve();
+export function syncResult(result, phase) {
+  if (phase !== "procedure" && phase !== "question") {
+    return Promise.reject(new Error("An assessment phase is required to save progress."));
+  }
 
-    const currentSave = previousSave
-        .catch(() => {
-            // Allow the queue to continue after a previous failure.
-        })
-        .then(() => updateResultRemote(resultId, result));
+  const resultId = result.id;
+  const phaseKey = getResultPhaseKey(resultId, phase);
+  const revisionField = phase === "procedure" ? "procedureRevision" : "questionRevision";
 
-    resultSaveQueues.set(resultId, currentSave);
+  if (!resultRevisions.has(phaseKey)) {
+    resultRevisions.set(phaseKey, Number(result[revisionField]) || 0);
+  }
 
-    return currentSave.finally(() => {
-        if (resultSaveQueues.get(resultId) === currentSave) {
-            resultSaveQueues.delete(resultId);
+  if (resultRevisionConflicts.has(phaseKey)) {
+    const incomingRevision = Number(result[revisionField]) || 0;
+    if (incomingRevision > resultRevisions.get(phaseKey)) {
+      resultRevisions.set(phaseKey, incomingRevision);
+      resultRevisionConflicts.delete(phaseKey);
+    } else {
+      return Promise.reject(makeRevisionConflictError());
+    }
+  }
+
+  const previousSave = resultSaveQueues.get(phaseKey) ?? Promise.resolve();
+  const currentSave = previousSave
+    .catch(() => {
+      // Keep later saves running after a prior request failure.
+    })
+    .then(async () => {
+      if (resultRevisionConflicts.has(phaseKey)) {
+        throw makeRevisionConflictError();
+      }
+
+      const payload = {
+        ...result,
+        assessmentPhase: phase,
+        revision: resultRevisions.get(phaseKey),
+      };
+
+      try {
+        const response = await updateResultRemote(resultId, payload);
+        const nextRevision = Number(response?.result?.[revisionField]);
+        if (Number.isInteger(nextRevision)) {
+          resultRevisions.set(phaseKey, nextRevision);
         }
+        return response;
+      } catch (error) {
+        if (error.status === 409) {
+          resultRevisionConflicts.add(phaseKey);
+        }
+        throw error;
+      }
     });
+
+  resultSaveQueues.set(phaseKey, currentSave);
+
+  return currentSave.finally(() => {
+    if (resultSaveQueues.get(phaseKey) === currentSave) {
+      resultSaveQueues.delete(phaseKey);
+    }
+  });
 }
 
 

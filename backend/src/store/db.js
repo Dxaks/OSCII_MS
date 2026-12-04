@@ -50,6 +50,7 @@ export async function ensureDb() {
         question_name TEXT NOT NULL DEFAULT '',
         procedure_name TEXT NOT NULL DEFAULT '',
         procedure_items jsonb NOT NULL DEFAULT '[]'::jsonb,
+        assigned_examiner_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
         questions jsonb NOT NULL DEFAULT '[]'::jsonb,
         question_timer jsonb NOT NULL DEFAULT '{"enabled":false,"duration":0}'::jsonb,
         procedure_timer jsonb NOT NULL DEFAULT '{"enabled":false,"duration":0}'::jsonb,
@@ -61,7 +62,8 @@ export async function ensureDb() {
     await client.query(`
       ALTER TABLE stations
       ADD COLUMN IF NOT EXISTS question_name text NOT NULL DEFAULT '',
-      ADD COLUMN IF NOT EXISTS procedure_name text NOT NULL DEFAULT ''
+      ADD COLUMN IF NOT EXISTS procedure_name text NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS assigned_examiner_ids jsonb NOT NULL DEFAULT '[]'::jsonb
     `);
 
     await client.query(`
@@ -81,10 +83,18 @@ export async function ensureDb() {
         time_remaining integer,
         procedure_time_remaining integer,
         procedure_scores jsonb NOT NULL DEFAULT '{}'::jsonb,
+        procedure_revision integer NOT NULL DEFAULT 0,
+        question_revision integer NOT NULL DEFAULT 0,
         created_at timestamptz NOT NULL DEFAULT now(),
         updated_at timestamptz NOT NULL DEFAULT now(),
         UNIQUE(student_id, station_id)
       );
+    `);
+
+    await client.query(`
+      ALTER TABLE results
+      ADD COLUMN IF NOT EXISTS procedure_revision integer NOT NULL DEFAULT 0,
+      ADD COLUMN IF NOT EXISTS question_revision integer NOT NULL DEFAULT 0
     `);
 
     await client.query("COMMIT");
@@ -252,12 +262,13 @@ export async function writeDb(db, queryClient = null) {
             question_name,
             procedure_name,
             procedure_items,
+            assigned_examiner_ids,
             questions,
             question_timer,
             procedure_timer,
             created_at,
             updated_at
-          ) VALUES ($1,$2,$3,$4,$5,$6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb,$10,$11)
+          ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12)
         `,
         [
           station.id || makeId(),
@@ -266,6 +277,7 @@ export async function writeDb(db, queryClient = null) {
           station.questionName || station.question_name || `Question ${station.name}`,
           station.procedureName || station.procedure_name || `Procedure ${station.name}`,
           JSON.stringify(normalizeCollection(station.procedureItems ?? station.procedure_items)),
+          JSON.stringify(normalizeCollection(station.assignedExaminerIds ?? station.assigned_examiner_ids)),
           JSON.stringify(normalizeCollection(station.questions)),
           JSON.stringify(station.questionTimer ?? station.question_timer ?? { enabled: false, duration: 0 }),
           JSON.stringify(station.procedureTimer ?? station.procedure_timer ?? { enabled: false, duration: 0 }),
@@ -294,9 +306,11 @@ export async function writeDb(db, queryClient = null) {
             time_remaining,
             procedure_time_remaining,
             procedure_scores,
+            procedure_revision,
+            question_revision,
             created_at,
             updated_at
-          ) VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,$15::jsonb,$16,$17)
+          ) VALUES ($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,$15::jsonb,$16,$17,$18,$19)
         `,
         [
           result.id || makeId(),
@@ -314,6 +328,8 @@ export async function writeDb(db, queryClient = null) {
           result.timeRemaining ?? result.time_remaining ?? null,
           result.procedureTimeRemaining ?? result.procedure_time_remaining ?? null,
           JSON.stringify(result.procedureScores ?? result.procedure_scores ?? {}),
+          Number(result.procedureRevision ?? result.procedure_revision ?? 0),
+          Number(result.questionRevision ?? result.question_revision ?? 0),
           result.createdAt || result.created_at || new Date().toISOString(),
           result.updatedAt || result.updated_at || new Date().toISOString(),
         ],
@@ -426,6 +442,7 @@ function mapStationRow(row) {
     questionName: row.question_name || `Question ${row.name}`,
     procedureName: row.procedure_name || `Procedure ${row.name}`,
     procedureItems: parseJson(row.procedure_items, []),
+    assignedExaminerIds: parseJson(row.assigned_examiner_ids, []),
     questions: parseJson(row.questions, []),
     questionTimer: parseJson(row.question_timer, { enabled: false, duration: 0 }),
     procedureTimer: parseJson(row.procedure_timer, { enabled: false, duration: 0 }),
@@ -451,6 +468,8 @@ function mapResultRow(row) {
     timeRemaining: row.time_remaining,
     procedureTimeRemaining: row.procedure_time_remaining,
     procedureScores: parseJson(row.procedure_scores, {}),
+    procedureRevision: Number(row.procedure_revision || 0),
+    questionRevision: Number(row.question_revision || 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -466,62 +485,91 @@ export async function updateResultById(resultId, payload) {
   await acquireWriteLock(client, true);
   lockAcquired = true;
 
-  const result = await client.query(
-    `
-      UPDATE results
-      SET
-        procedure_results = COALESCE($1::jsonb, procedure_results),
-        question_results = COALESCE($2::jsonb, question_results),
-        procedure_total = COALESCE($3::numeric, procedure_total),
-        question_total = COALESCE($4::numeric, question_total),
-        procedure_percentage = COALESCE($5::numeric, procedure_percentage),
-        question_percentage = COALESCE($6::numeric, question_percentage),
-        status = COALESCE($7::jsonb, status),
-        student_answers = COALESCE($8::jsonb, student_answers),
-        current_question_index = COALESCE($9::integer, current_question_index),
-        time_remaining = COALESCE($10::integer, time_remaining),
-        procedure_time_remaining = COALESCE($11::integer, procedure_time_remaining),
-        procedure_scores = COALESCE($12::jsonb, procedure_scores),
-        updated_at = NOW()
-      WHERE id = $13
-      RETURNING *
-    `,
-    [
-      payload.procedureResults == null
-        ? null
-        : JSON.stringify(payload.procedureResults),
+  const phase = payload.assessmentPhase;
+  if (phase !== "procedure" && phase !== "question") {
+    throw new Error("assessmentPhase must be procedure or question");
+  }
 
-      payload.questionResults == null
-        ? null
-        : JSON.stringify(payload.questionResults),
-
-      payload.procedureTotal ?? null,
-      payload.questionTotal ?? null,
-      payload.procedurePercentage ?? null,
-      payload.questionPercentage ?? null,
-
-      payload.status == null
-        ? null
-        : JSON.stringify(payload.status),
-
-      payload.studentAnswers == null
-        ? null
-        : JSON.stringify(payload.studentAnswers),
-
-      payload.currentQuestionIndex ?? null,
-      payload.timeRemaining ?? null,
-      payload.procedureTimeRemaining ?? null,
-
-      payload.procedureScores == null
-        ? null
-        : JSON.stringify(payload.procedureScores),
-
-      resultId,
-    ],
-  );
+  const isProcedure = phase === "procedure";
+  const expectedRevision = Number(payload.revision ?? 0);
+  const result = isProcedure
+    ? await client.query(
+        `
+          UPDATE results
+          SET
+            procedure_results = COALESCE($1::jsonb, procedure_results),
+            procedure_total = COALESCE($2::numeric, procedure_total),
+            procedure_percentage = COALESCE($3::numeric, procedure_percentage),
+            procedure_time_remaining = COALESCE($4::integer, procedure_time_remaining),
+            procedure_scores = COALESCE($5::jsonb, procedure_scores),
+            status = jsonb_set(
+              status,
+              '{procedure}',
+              to_jsonb(COALESCE($6::jsonb ->> 'procedure', status ->> 'procedure', 'in-progress'))
+            ),
+            procedure_revision = procedure_revision + 1,
+            updated_at = NOW()
+          WHERE id = $7
+            AND procedure_revision = $8
+            AND status ->> 'procedure' <> 'completed'
+          RETURNING *
+        `,
+        [
+          payload.procedureResults == null ? null : JSON.stringify(payload.procedureResults),
+          payload.procedureTotal ?? null,
+          payload.procedurePercentage ?? null,
+          payload.procedureTimeRemaining ?? null,
+          payload.procedureScores == null ? null : JSON.stringify(payload.procedureScores),
+          payload.status == null ? null : JSON.stringify(payload.status),
+          resultId,
+          expectedRevision,
+        ],
+      )
+    : await client.query(
+        `
+          UPDATE results
+          SET
+            question_results = COALESCE($1::jsonb, question_results),
+            question_total = COALESCE($2::numeric, question_total),
+            question_percentage = COALESCE($3::numeric, question_percentage),
+            student_answers = COALESCE($4::jsonb, student_answers),
+            current_question_index = COALESCE($5::integer, current_question_index),
+            time_remaining = COALESCE($6::integer, time_remaining),
+            status = jsonb_set(
+              status,
+              '{question}',
+              to_jsonb(COALESCE($7::jsonb ->> 'question', status ->> 'question', 'in-progress'))
+            ),
+            question_revision = question_revision + 1,
+            updated_at = NOW()
+          WHERE id = $8
+            AND question_revision = $9
+            AND status ->> 'question' <> 'completed'
+          RETURNING *
+        `,
+        [
+          payload.questionResults == null ? null : JSON.stringify(payload.questionResults),
+          payload.questionTotal ?? null,
+          payload.questionPercentage ?? null,
+          payload.studentAnswers == null ? null : JSON.stringify(payload.studentAnswers),
+          payload.currentQuestionIndex ?? null,
+          payload.timeRemaining ?? null,
+          payload.status == null ? null : JSON.stringify(payload.status),
+          resultId,
+          expectedRevision,
+        ],
+      );
 
   if (result.rowCount === 0) {
-    return null;
+    const currentResult = await client.query(
+      "SELECT * FROM results WHERE id = $1",
+      [resultId],
+    );
+    if (currentResult.rowCount === 0) return null;
+    return {
+      conflict: true,
+      current: mapResultRow(currentResult.rows[0]),
+    };
   }
 
   return mapResultRow(result.rows[0]);
@@ -697,6 +745,7 @@ function normalizeStationLike(station) {
     name: station.name,
     description: station.description || "",
     procedureItems: normalizeCollection(station.procedureItems),
+    assignedExaminerIds: normalizeCollection(station.assignedExaminerIds),
     questions: normalizeCollection(station.questions),
     questionTimer: station.questionTimer || { enabled: false, duration: 0 },
     procedureTimer: station.procedureTimer || { enabled: false, duration: 0 },
@@ -722,6 +771,8 @@ function normalizeResultLike(result) {
     timeRemaining: result.timeRemaining ?? null,
     procedureTimeRemaining: result.procedureTimeRemaining ?? null,
     procedureScores: result.procedureScores || {},
+    procedureRevision: Number(result.procedureRevision || 0),
+    questionRevision: Number(result.questionRevision || 0),
     createdAt: result.createdAt || new Date().toISOString(),
     updatedAt: result.updatedAt || new Date().toISOString(),
   };

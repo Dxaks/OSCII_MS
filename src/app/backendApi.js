@@ -50,7 +50,9 @@ export async function apiRequest(path, options = {}) {
 
   if (!response.ok) {
     const message = await readErrorMessage(response);
-    throw new Error(message);
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
   }
 
   if (response.status === 204) {
@@ -67,7 +69,11 @@ export async function apiRequest(path, options = {}) {
 }
 
 export async function loadBootstrapSnapshot() {
-  return apiRequest("/bootstrap", { auth: false, method: "GET" });
+  return apiRequest("/bootstrap", {
+    auth: false,
+    method: "GET",
+    cache: "no-store",
+  });
 }
 
 export async function saveBootstrapSnapshot(snapshot) {
@@ -89,6 +95,12 @@ export async function loginWithBackend(username, password) {
 export async function getAuthenticatedUser() {
   const response = await apiRequest("/auth/me", { method: "GET" });
   return response.user;
+}
+
+export async function checkProcedureExaminerAccess(stationId) {
+  return apiRequest(`/stations/${stationId}/procedure-access`, {
+    method: "GET",
+  });
 }
 
 export async function createUserRemote(payload) {
@@ -178,6 +190,10 @@ export async function updateResultRemote(resultId, payload) {
     method: "PATCH",
     body: payload,
   });
+}
+
+export async function getResultRemote(resultId) {
+  return apiRequest(`/results/${resultId}`, { method: "GET" });
 }
 
 export async function syncUsersSnapshot(users) {

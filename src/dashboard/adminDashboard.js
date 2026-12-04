@@ -19,6 +19,7 @@ import {
   updateQuestionItem,
   deleteQuestionItem,
   deleteStation,
+  updateStationExaminerAssignments,
 } from "../app/stationManager.js";
 import {
   createUser,
@@ -80,6 +81,10 @@ export function renderAdminDashboard(container) {
           Add User
         </button>
 
+        <button class="dashboard-card" data-admin-action="examiners-configuration">
+          Examiners Configuration
+        </button>
+
         <button class="dashboard-card" data-admin-action="submission-monitor">
           Submission Monitor
         </button>
@@ -132,6 +137,10 @@ function setupAdminEvents() {
       showAddUserModal();
     }
 
+    if (page === "examiners-configuration") {
+      renderExaminersConfiguration(adminContent);
+    }
+
   if (page === "submission-monitor") {
       renderSubmissionMonitor(adminContent);
     }
@@ -141,6 +150,151 @@ function setupAdminEvents() {
     }
 
   });
+}
+
+function renderExaminersConfiguration(container) {
+  container.replaceChildren();
+
+  const section = document.createElement("section");
+  section.className = "admin-page examiners-configuration";
+
+  const title = document.createElement("h2");
+  title.textContent = "Examiners Configuration";
+  section.appendChild(title);
+
+  const description = document.createElement("p");
+  description.textContent = "Link moderators to the procedure stations they are assigned to assess.";
+  section.appendChild(description);
+
+  const stationList = document.createElement("div");
+  stationList.className = "examiner-procedure-list";
+  const stations = Object.values(getAllStations());
+
+  if (stations.length === 0) {
+    const emptyState = document.createElement("p");
+    emptyState.textContent = "Create a station before assigning examiners.";
+    stationList.appendChild(emptyState);
+  }
+
+  stations.forEach((station) => {
+    const card = document.createElement("article");
+    card.className = "station-card examiner-procedure-card";
+
+    const procedureName = document.createElement("h3");
+    procedureName.textContent = station.procedureName;
+    card.appendChild(procedureName);
+
+    const assignedIds = Array.isArray(station.assignedExaminerIds)
+      ? station.assignedExaminerIds
+      : [];
+    const assignedNames = assignedIds.map((id) => {
+      const moderator = getUserById(id);
+      return moderator
+        ? `${moderator.firstname} ${moderator.surname}`.trim()
+        : "Unknown moderator";
+    });
+    const assignedSummary = document.createElement("p");
+    assignedSummary.textContent = assignedNames.length
+      ? `Linked examiners: ${assignedNames.join(", ")}`
+      : "No examiners linked";
+    card.appendChild(assignedSummary);
+
+    const linkButton = document.createElement("button");
+    linkButton.type = "button";
+    linkButton.className = "link-examiners-btn primary-btn";
+    linkButton.dataset.stationId = station.id;
+    linkButton.textContent = "Link Examiner(s)";
+    card.appendChild(linkButton);
+
+    stationList.appendChild(card);
+  });
+
+  stationList.addEventListener("click", (event) => {
+    const button = event.target.closest(".link-examiners-btn");
+    if (!button) return;
+    renderExaminerAssignmentEditor(container, button.dataset.stationId);
+  });
+
+  section.appendChild(stationList);
+  container.appendChild(section);
+}
+
+function renderExaminerAssignmentEditor(container, stationId) {
+  const station = getStationById(stationId);
+  if (!station) {
+    notyf.error("Procedure station not found. Refresh and try again.");
+    renderExaminersConfiguration(container);
+    return;
+  }
+
+  container.replaceChildren();
+
+  const section = document.createElement("section");
+  section.className = "admin-page examiner-assignment-editor";
+
+  const backButton = document.createElement("button");
+  backButton.type = "button";
+  backButton.className = "back-btn back-to-examiner-procedures";
+  backButton.textContent = "← Procedures";
+  backButton.addEventListener("click", () => renderExaminersConfiguration(container));
+  section.appendChild(backButton);
+
+  const title = document.createElement("h2");
+  title.textContent = `Link Examiner to ${station.procedureName}`;
+  section.appendChild(title);
+
+  const moderators = getAllUsers().filter((user) => user.role === "moderator");
+  const form = document.createElement("form");
+  form.className = "examiner-assignment-form";
+
+  if (moderators.length === 0) {
+    const emptyState = document.createElement("p");
+    emptyState.textContent = "There are no moderator accounts to link. Add a moderator first.";
+    form.appendChild(emptyState);
+  }
+
+  const selectedIds = new Set(station.assignedExaminerIds || []);
+  moderators.forEach((moderator) => {
+    const label = document.createElement("label");
+    label.className = "examiner-assignment-option";
+
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.name = "examinerIds";
+    checkbox.value = moderator.id;
+    checkbox.checked = selectedIds.has(moderator.id);
+    label.appendChild(checkbox);
+
+    const name = document.createElement("span");
+    name.textContent = `${moderator.firstname} ${moderator.surname} (${moderator.username})`;
+    label.appendChild(name);
+    form.appendChild(label);
+  });
+
+  const saveButton = document.createElement("button");
+  saveButton.type = "submit";
+  saveButton.className = "primary-btn";
+  saveButton.textContent = "Save Examiner Links";
+  form.appendChild(saveButton);
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const examinerIds = [...form.querySelectorAll("input[name='examinerIds']:checked")]
+      .map((checkbox) => checkbox.value);
+
+    await withLoadingOverlay("Saving examiner assignments", async () => {
+      const saved = await updateStationExaminerAssignments(stationId, examinerIds);
+      if (!saved) throw new Error("Procedure station not found.");
+    }).then(() => {
+      notyf.success("Examiner assignments saved.");
+      renderExaminersConfiguration(container);
+    }).catch((error) => {
+      notyf.error(error.message || "Failed to save examiner assignments.");
+    });
+  });
+
+  section.appendChild(form);
+  container.appendChild(section);
 }
 
 // view stations screen
@@ -853,6 +1007,20 @@ questionList.addEventListener(
       refreshBtn.disabled = false;
     }
   });
+
+  const stationResultsRefreshInterval = setInterval(() => {
+    if (!resultSection.isConnected) {
+      clearInterval(stationResultsRefreshInterval);
+      return;
+    }
+
+    if (!refreshBtn.disabled) {
+      refreshBtn.disabled = true;
+      void refreshStationResultTable(station, tbody, true).finally(() => {
+        refreshBtn.disabled = false;
+      });
+    }
+  }, 15000);
 
   downloadBtn.addEventListener("click", async () => {
     try {
@@ -1618,7 +1786,7 @@ function renderUsers(container) {
   });
 }
 
-async function refreshStationResultTable(station, element) {
+async function refreshStationResultTable(station, element, silent = false) {
   try {
     // The local store is only a startup snapshot and can be stale while
     // students rotate between computers. Read the station rows from PostgreSQL.
@@ -1628,7 +1796,9 @@ async function refreshStationResultTable(station, element) {
     );
     displayResult(station, element, results);
   } catch (error) {
-    notyf.error(error.message || "Failed to refresh station results");
+    if (!silent) {
+      notyf.error(error.message || "Failed to refresh station results");
+    }
   }
 }
 
@@ -1700,8 +1870,9 @@ function renderCombinedResults(container) {
   const state = container.querySelector(".combined-results-state");
   const table = container.querySelector(".combined-results-table");
   const refreshButton = container.querySelector(".refresh-combined-results-btn");
+  const combinedResultsSection = container.querySelector(".combined-results");
 
-  const refresh = async () => {
+  const refresh = async (silent = false) => {
     refreshButton.disabled = true;
     state.textContent = "Loading latest results…";
 
@@ -1713,18 +1884,29 @@ function renderCombinedResults(container) {
       state.textContent = `Updated ${new Date().toLocaleTimeString()}`;
     } catch (error) {
       state.textContent = "Could not load the latest results.";
-      notyf.error(error.message || "Failed to refresh combined results");
+      if (!silent) {
+        notyf.error(error.message || "Failed to refresh combined results");
+      }
     } finally {
       refreshButton.disabled = false;
     }
   };
 
-  refreshButton.addEventListener("click", refresh);
+  refreshButton.addEventListener("click", () => refresh());
   container
     .querySelector(".download-combined-results-btn")
     .addEventListener("click", downloadAllStationResults);
 
   void refresh();
+
+  const combinedResultsRefreshInterval = setInterval(() => {
+    if (!combinedResultsSection.isConnected) {
+      clearInterval(combinedResultsRefreshInterval);
+      return;
+    }
+
+    if (!refreshButton.disabled) void refresh(true);
+  }, 15000);
 }
 
 function renderCombinedResultTable(table, stations, results) {
@@ -1877,8 +2059,9 @@ export function renderSubmissionMonitor(container) {
   );
   const state = container.querySelector(".submission-monitor-state");
   const tbody = container.querySelector(".submission-table tbody");
+  const monitor = container.querySelector(".submission-monitor");
 
-  const refresh = async () => {
+  const refresh = async (silent = false) => {
     refreshButton.disabled = true;
     state.textContent = "Loading latest submissions…";
 
@@ -1890,14 +2073,25 @@ export function renderSubmissionMonitor(container) {
       state.textContent = `Updated ${new Date().toLocaleTimeString()}`;
     } catch (error) {
       state.textContent = "Could not load the latest submissions.";
-      notyf.error(error.message || "Failed to refresh submission monitor");
+      if (!silent) {
+        notyf.error(error.message || "Failed to refresh submission monitor");
+      }
     } finally {
       refreshButton.disabled = false;
     }
   };
 
-  refreshButton.addEventListener("click", refresh);
+  refreshButton.addEventListener("click", () => refresh());
   void refresh();
+
+  const refreshInterval = setInterval(() => {
+    if (!monitor.isConnected) {
+      clearInterval(refreshInterval);
+      return;
+    }
+
+    if (!refreshButton.disabled) void refresh(true);
+  }, 15000);
 }
 
 function renderSubmissionMonitorRows(tbody, stations, results) {

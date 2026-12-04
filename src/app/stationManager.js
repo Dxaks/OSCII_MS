@@ -55,6 +55,7 @@ class Station {
 
     this.id = id || makeId();
     this.procedureItems = [];
+    this.assignedExaminerIds = [];
     this.questions = [];
 
     this.questionTimer = {
@@ -123,6 +124,48 @@ export function getAllStations() {
 
 export function resetStations() {
   StationManagement.reset();
+}
+
+// Refresh station definitions without rebuilding users or assessment results.
+// Reuse existing station objects by ID so any active references stay valid.
+export function replaceStationsFromSnapshot(stations) {
+  const currentById = new Map(
+    Object.values(StationManagement.allStations).map((station) => [station.id, station]),
+  );
+  const refreshedStations = {};
+  const stationList = Array.isArray(stations)
+    ? stations
+    : stations && typeof stations === "object"
+      ? Object.values(stations)
+      : [];
+
+  stationList.forEach((stationData) => {
+    if (!stationData?.id || !stationData?.name) return;
+
+    const station = currentById.get(stationData.id) || new Station(
+      stationData.name,
+      stationData.description,
+      stationData.id,
+      stationData.questionName,
+      stationData.procedureName,
+    );
+    Object.assign(station, stationData);
+    refreshedStations[formatStr(station.name)] = station;
+  });
+
+  StationManagement.allStations = refreshedStations;
+}
+
+export async function updateStationExaminerAssignments(stationId, examinerIds) {
+  const station = StationManagement.getStationById(stationId);
+  if (!station) return false;
+
+  const response = await updateStationRemote(stationId, {
+    assignedExaminerIds: examinerIds,
+  });
+
+  station.assignedExaminerIds = response?.station?.assignedExaminerIds || examinerIds;
+  return true;
 }
 
 class ProcedureItem {

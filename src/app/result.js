@@ -51,6 +51,8 @@ class Result {
 
     this.procedureTimeRemaining = null;
     this.procedureScores = {};
+    this.procedureRevision = 0;
+    this.questionRevision = 0;
   }
 
   // Recalculate totals and percentages from the recorded scores.

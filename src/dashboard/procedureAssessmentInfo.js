@@ -19,72 +19,316 @@ export function renderProcedureInfo(container, station, moderator, type) {
     timerDeadline: null,
   });
 
-  container.innerHTML = `
+  // container.innerHTML = `
 
-        <div class="procedure-info">
+  //       <div class="procedure-info">
 
-            <button class="logout-btn moderator-logout-btn">
-                Logout
-            </button>
+  //           <button class="logout-btn moderator-logout-btn">
+  //               Logout
+  //           </button>
 
-            <div class="moderator-info procedure-info-card">
+  //           <div class="moderator-info procedure-info-card">
 
-                <h1>
-                    Examiner: 
-                    ${moderator.firstname} ${moderator.surname}
-                </h1>
+  //               <h1>
+  //                   Examiner: 
+  //                   ${moderator.firstname} ${moderator.surname}
+  //               </h1>
 
-                <p>
-                    Role:
-                    ${moderator.role}
-                </p>
+  //               <p>
+  //                   Role:
+  //                   ${moderator.role}
+  //               </p>
 
+  //           </div>
+
+  //           <div class="station-info procedure-info-card">
+
+  //               <h1>${station.procedureName}</h1>
+
+  //               <p>
+  //                  Procedure Description: ${station.description}
+  //               </p>
+
+  //               <p>
+  //                   Duration:
+  //                   ${station.procedureTimer.duration}
+  //                   Minutes
+  //               </p>
+
+  //           </div>
+
+  //           <div class="student-search-card">
+
+  //               <h2>
+  //                   Search Student
+  //               </h2>
+
+  //               <div class="search-wrapper">
+
+  //                   <input
+  //                   type="text"
+  //                   class="student-search-input"
+  //                   placeholder="Enter Student ID"
+  //                   required
+  //                   >
+
+  //                   <button class="search-student-btn">
+
+  //                   Search
+
+  //                   </button>
+
+  //               </div>
+
+                
+  //           </div>
+
+  //       </div>
+  //   `;
+
+
+
+
+container.innerHTML = `
+    <div class="assessment-layout">
+
+        <!-- SIDEBAR -->
+       
+      <aside class="assessment-sidebar">
+
+          <div class="sidebar-brand">
+              <h2>CAOSCE</h2>
+          </div>
+
+          <nav class="sidebar-navigation">
+
+              <!-- PROCEDURE -->
+              <button class="sidebar-link active"
+                      data-view="procedure">
+
+                  <svg xmlns="http://www.w3.org/2000/svg"
+                      width="20" height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round">
+
+                      <rect x="8" y="2" width="8" height="4" rx="1"/>
+                      <path d="M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2"/>
+                      <path d="M12 11h4"/>
+                      <path d="M12 16h4"/>
+                      <path d="M8 11h.01"/>
+                      <path d="M8 16h.01"/>
+
+                  </svg>
+
+                  <span>Procedure</span>
+
+              </button>
+
+
+              <!-- RESEARCH -->
+              <button class="sidebar-link"
+                      data-view="research">
+
+                  <svg xmlns="http://www.w3.org/2000/svg"
+                      width="20" height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round">
+
+                      <path d="M12 7v14"/>
+                      <path d="M3 18V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v13"/>
+                      <path d="M3 18a3 3 0 0 1 3-3h15"/>
+                      <path d="M3 18a3 3 0 0 0 3 3h15"/>
+
+                  </svg>
+
+                  <span>Research</span>
+
+              </button>
+
+
+              <!-- VIVA -->
+              <button class="sidebar-link"
+                      data-view="viva">
+
+                  <svg xmlns="http://www.w3.org/2000/svg"
+                      width="20" height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round">
+
+                      <path d="M4 4h16v12H4z"/>
+                      <path d="M8 20h8"/>
+                      <path d="M12 16v4"/>
+                      <path d="M8 8h8"/>
+                      <path d="M8 12h5"/>
+
+                  </svg>
+
+                  <span>Viva</span>
+
+              </button>
+
+
+              <!-- CANDIDATES -->
+              <button class="sidebar-link"
+                      data-view="candidates">
+
+                  <svg xmlns="http://www.w3.org/2000/svg"
+                      width="20" height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round">
+
+                      <path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+                      <circle cx="10" cy="7" r="4"/>
+                      <path d="M20 8v6"/>
+                      <path d="M23 11h-6"/>
+
+                  </svg>
+
+                  <span>Candidates</span>
+
+              </button>
+
+          </nav>
+
+
+          <!-- SIDEBAR FOOTER -->
+          <div class="sidebar-footer">
+
+              <button class="logout-btn moderator-logout-btn">
+
+                  <svg xmlns="http://www.w3.org/2000/svg"
+                      width="20" height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round">
+
+                      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+                      <path d="M16 17l5-5-5-5"/>
+                      <path d="M21 12H9"/>
+
+                  </svg>
+
+                  <span>Logout</span>
+
+                  <span>${moderator.firstname}</span>
+
+              </button>
+
+          </div>
+
+      </aside>
+
+
+        <!-- MAIN CONTENT -->
+        <main class="assessment-main">
+
+            <div class="assessment-heading">
+                <h1>Procedures</h1>
             </div>
 
-            <div class="station-info procedure-info-card">
+            <div class="procedure-info">
 
-                <h1>${station.procedureName}</h1>
+                <!-- EXAMINER INFORMATION -->
+              <div class="moderator-info procedure-info-card">
 
-                <p>
-                   Procedure Description: ${station.description}
-                </p>
+                  <h1>
+                      <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          width="24"
+                          height="24"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                      >
+                          <circle cx="12" cy="12" r="10"/>
+                          <path d="M12 8v4"/>
+                          <path d="M12 16h.01"/>
+                      </svg>
 
-                <p>
-                    Duration:
-                    ${station.procedureTimer.duration}
-                    Minutes
-                </p>
+                      ${station.description}
+                  </h1>
 
-            </div>
+                  <p>
+                      You have been assigned this procedure
+                  </p>
 
-            <div class="student-search-card">
+              </div>
 
-                <h2>
-                    Search Student
-                </h2>
 
-                <div class="search-wrapper">
+                <!-- STUDENT SEARCH -->
 
-                    <input
-                    type="text"
-                    class="student-search-input"
-                    placeholder="Enter Student ID"
-                    required
-                    >
+                <div class="student-search-card">
 
-                    <button class="search-student-btn">
+                    <div class="search-wrapper">
 
-                    Search
+                        <input
+                            type="text"
+                            class="student-search-input"
+                            placeholder="Examination Number *"
+                            aria-label="Examination Number"
+                            required
+                        >
 
-                    </button>
+                        <small class="search-helper-text">
+                            Assess a candidate
+                        </small>
+
+                        <button class="search-student-btn">
+
+                            <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                width="18"
+                                height="18"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                            >
+                                <path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+                                <circle cx="10" cy="7" r="4"/>
+                                <path d="M20 8v6"/>
+                                <path d="M23 11h-6"/>
+                            </svg>
+
+                            <span>ASSESS CANDIDATE</span>
+
+                        </button>
+
+                    </div>
 
                 </div>
 
-                
+
             </div>
 
-        </div>
-    `;
+        </main>
+
+    </div>
+`;
 
   setupProcedureInfoEvents(container, station, moderator, type);
 
@@ -92,7 +336,7 @@ export function renderProcedureInfo(container, station, moderator, type) {
   logout.addEventListener("click", () => {
     showConfirmDialog({
       title: "Logout",
-      message: "Are you sure you want to leave the current student assessment?",
+      message: "Are you sure you want to logout?",
 
       onConfirm() {
         clearAuthToken();
@@ -194,9 +438,8 @@ function setupProcedureInfoEvents(container, station, moderator, type) {
         } catch (error) {
           console.error("Failed to prepare procedure assessment:", error);
           showNoticeDialog({
-            title: "Unable to Start Assessment",
-            message:
-              "The assessment result could not be loaded or saved. Please check your connection and try again.",
+            title: error.status === 403 ? "Procedure Assignment Required" : "Unable to Start Assessment",
+            message: error.message || "The assessment result could not be loaded or saved. Please check your connection and try again.",
           });
         }
       },

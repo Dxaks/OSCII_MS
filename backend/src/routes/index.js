@@ -12,10 +12,12 @@ router.get("/health", (_req, res) => {
 
 router.get("/bootstrap", async (_req, res) => {
   const db = await readDb();
-  res.json(db);
+  // The client needs station metadata before login to render the entry flow,
+  // but password hashes must never be part of that public snapshot.
+  res.json({ ...db, users: db.users.map(sanitizeUser) });
 });
 
-router.post("/bootstrap", async (req, res) => {
+router.post("/bootstrap", requireAuth, requireRole("admin"), async (req, res) => {
   const nextDb = sanitizeBootstrapPayload(req.body || {});
 
         if (
@@ -145,7 +147,15 @@ router.patch("/users/:id", requireAuth, requireRole("admin"), async (req, res) =
   if (surname !== undefined) user.surname = surname;
   if (firstname !== undefined) user.firstname = firstname;
   if (username !== undefined) user.username = username;
-  if (role !== undefined) user.role = role;
+  if (role !== undefined) {
+    user.role = role;
+    if (role !== "moderator") {
+      db.stations.forEach((station) => {
+        station.assignedExaminerIds = (station.assignedExaminerIds || [])
+          .filter((examinerId) => examinerId !== user.id);
+      });
+    }
+  }
   if (admissionNo !== undefined) user.admissionNo = admissionNo;
   if (image !== undefined) user.image = image;
   if (password) user.passwordHash = hashPassword(password);
@@ -166,14 +176,23 @@ router.delete("/users/:id", requireAuth, requireRole("admin"), async (req, res) 
   }
 
   db.results = db.results.filter((result) => result.studentId !== req.params.id);
+  db.stations.forEach((station) => {
+    station.assignedExaminerIds = (station.assignedExaminerIds || [])
+      .filter((examinerId) => examinerId !== req.params.id);
+  });
 
   await updateDb(() => db);
   res.status(204).end();
 });
 
-router.get("/stations", requireAuth, async (_req, res) => {
+router.get("/stations", requireAuth, async (req, res) => {
   const db = await readDb();
-  res.json({ stations: db.stations });
+  const stations = req.auth.role === "moderator"
+    ? db.stations.filter((station) =>
+        (station.assignedExaminerIds || []).includes(req.auth.sub),
+      )
+    : db.stations;
+  res.json({ stations });
 });
 
 router.post("/stations/snapshot", requireAuth, requireRole("admin"), async (req, res) => {
@@ -207,6 +226,7 @@ router.post("/stations", requireAuth, requireRole("admin"), async (req, res) => 
     questionName: questionName?.trim() || `Question ${stationName}`,
     procedureName: procedureName?.trim() || `Procedure ${stationName}`,
     procedureItems: [],
+    assignedExaminerIds: [],
     questions: [],
     questionTimer: { enabled: false, duration: 0 },
     procedureTimer: { enabled: false, duration: 0 },
@@ -228,8 +248,43 @@ router.get("/stations/:id", requireAuth, async (req, res) => {
     return res.status(404).json({ message: "Station not found" });
   }
 
+  if (
+    req.auth.role === "moderator" &&
+    !(station.assignedExaminerIds || []).includes(req.auth.sub)
+  ) {
+    return res.status(403).json({
+      message: "You are not assigned to work on this procedure station. Please contact the admin to assign you to the appropriate station.",
+    });
+  }
+
   res.json({ station });
 });
+
+router.get(
+  "/stations/:id/procedure-access",
+  requireAuth,
+  requireRole("moderator"),
+  async (req, res) => {
+    const db = await readDb();
+    const station = db.stations.find((candidate) => candidate.id === req.params.id);
+    const moderator = db.users.find((candidate) => candidate.id === req.auth.sub);
+
+    if (!station) {
+      return res.status(404).json({ message: "Procedure station not found." });
+    }
+
+    if (
+      moderator?.role !== "moderator" ||
+      !(station.assignedExaminerIds || []).includes(req.auth.sub)
+    ) {
+      return res.status(403).json({
+        message: "You are not assigned to work on this procedure station. Please contact the admin to assign you to the appropriate station.",
+      });
+    }
+
+    return res.json({ allowed: true });
+  },
+);
 
 router.patch("/stations/:id", requireAuth, requireRole("admin"), async (req, res) => {
   const db = await readDb();
@@ -239,7 +294,15 @@ router.patch("/stations/:id", requireAuth, requireRole("admin"), async (req, res
     return res.status(404).json({ message: "Station not found" });
   }
 
-  const { name, description, questionName, procedureName, questionTimer, procedureTimer } = req.body || {};
+  const {
+    name,
+    description,
+    questionName,
+    procedureName,
+    questionTimer,
+    procedureTimer,
+    assignedExaminerIds,
+  } = req.body || {};
 
   if (name !== undefined) {
     if (typeof name !== "string" || !name.trim()) {
@@ -270,6 +333,24 @@ router.patch("/stations/:id", requireAuth, requireRole("admin"), async (req, res
   if (procedureName !== undefined) station.procedureName = procedureName;
   if (questionTimer !== undefined) station.questionTimer = questionTimer;
   if (procedureTimer !== undefined) station.procedureTimer = procedureTimer;
+  if (assignedExaminerIds !== undefined) {
+    if (
+      !Array.isArray(assignedExaminerIds) ||
+      assignedExaminerIds.some((id) => typeof id !== "string")
+    ) {
+      return res.status(400).json({ message: "assignedExaminerIds must be an array of moderator IDs" });
+    }
+
+    const uniqueExaminerIds = [...new Set(assignedExaminerIds)];
+    const moderatorIds = new Set(
+      db.users.filter((user) => user.role === "moderator").map((user) => user.id),
+    );
+    if (uniqueExaminerIds.some((id) => !moderatorIds.has(id))) {
+      return res.status(400).json({ message: "Every assigned examiner must be a moderator" });
+    }
+
+    station.assignedExaminerIds = uniqueExaminerIds;
+  }
 
   station.updatedAt = new Date().toISOString();
   await updateDb(() => db);
@@ -526,6 +607,36 @@ router.get("/results", requireAuth, async (_req, res) => {
   res.json({ results: db.results });
 });
 
+router.get("/results/:id", requireAuth, async (req, res) => {
+  const db = await readDb();
+  const result = db.results.find((candidate) => candidate.id === req.params.id);
+
+  if (!result) {
+    return res.status(404).json({ message: "Result not found" });
+  }
+
+  if (req.auth.role === "student" && result.studentId !== req.auth.sub) {
+    return res.status(403).json({ message: "Students may only access their own assessment." });
+  }
+
+  if (req.auth.role === "moderator") {
+    const station = db.stations.find((candidate) => candidate.id === result.stationId);
+    const moderator = db.users.find((candidate) => candidate.id === req.auth.sub);
+    if (
+      moderator?.role !== "moderator" ||
+      !(station?.assignedExaminerIds || []).includes(req.auth.sub)
+    ) {
+      return res.status(403).json({
+        message: "You are not assigned to work on this procedure station. Please contact the admin to assign you to the appropriate station.",
+      });
+    }
+  } else if (!["student", "admin"].includes(req.auth.role)) {
+    return res.status(403).json({ message: "Forbidden" });
+  }
+
+  return res.json({ result });
+});
+
 router.get("/results.csv", requireAuth, async (_req, res) => {
   const db = await readDb();
   const stations = db.stations;
@@ -641,6 +752,25 @@ router.post("/results", requireAuth, async (req, res) => {
             });
         }
 
+        const db = await readDb();
+        const station = db.stations.find((candidate) => candidate.id === stationId);
+        if (!station) {
+          return res.status(404).json({ message: "Station not found" });
+        }
+
+        if (
+          req.auth.role === "moderator" &&
+          !(station.assignedExaminerIds || []).includes(req.auth.sub)
+        ) {
+          return res.status(403).json({
+            message: "You are not assigned to work on this procedure station. Please contact the admin to assign you to the appropriate station.",
+          });
+        }
+
+        if (req.auth.role === "student" && studentId !== req.auth.sub) {
+          return res.status(403).json({ message: "Students may only access their own assessment." });
+        }
+
         const result = await createResultIfNotExists({
             id: id || makeId(),
             studentId,
@@ -672,10 +802,60 @@ router.post("/results", requireAuth, async (req, res) => {
 
 router.patch("/results/:id", requireAuth, async (req, res) => {
   try {
+    const { assessmentPhase, revision } = req.body || {};
+    if (
+      !["procedure", "question"].includes(assessmentPhase) ||
+      !Number.isInteger(Number(revision)) ||
+      Number(revision) < 0
+    ) {
+      return res.status(400).json({
+        message: "assessmentPhase and a valid revision are required",
+      });
+    }
+
+    const db = await readDb();
+    const existingResult = db.results.find((candidate) => candidate.id === req.params.id);
+    if (!existingResult) {
+      return res.status(404).json({ message: "Result not found" });
+    }
+
+    if (assessmentPhase === "procedure") {
+      const station = db.stations.find((candidate) => candidate.id === existingResult.stationId);
+      if (
+        req.auth.role === "moderator" &&
+        !(station?.assignedExaminerIds || []).includes(req.auth.sub)
+      ) {
+        return res.status(403).json({
+          message: "You are not assigned to work on this procedure station. Please contact the admin to assign you to the appropriate station.",
+        });
+      }
+      if (!["moderator", "admin"].includes(req.auth.role)) {
+        return res.status(403).json({ message: "Only assigned examiners may save procedure assessments." });
+      }
+    } else if (
+      req.auth.role === "student" &&
+      existingResult.studentId !== req.auth.sub
+    ) {
+      return res.status(403).json({ message: "Students may only update their own assessment." });
+    } else if (!["student", "admin"].includes(req.auth.role)) {
+      return res.status(403).json({ message: "Only students may save question assessments." });
+    }
+
     const result = await updateResultById(
       req.params.id,
       req.body || {},
     );
+
+    if (result?.conflict) {
+      return res.status(409).json({
+        message: result.current.status?.[req.body?.assessmentPhase] === "completed"
+          ? "This assessment has already been submitted. Reopen it to load the saved result."
+          : "This assessment changed in another session. Reopen it to load the latest saved progress.",
+        revision: req.body?.assessmentPhase === "procedure"
+          ? result.current.procedureRevision
+          : result.current.questionRevision,
+      });
+    }
 
     if (!result) {
       return res.status(404).json({

@@ -7,7 +7,11 @@ import { renderAdminDashboard } from "./adminDashboard.js";
 import { showNoticeDialog, withLoadingOverlay } from "../utilities/utility.js";
 import { getStudentResults } from "../app/result.js";
 import { renderProcedureInfo } from "./procedureAssessmentInfo.js";
-import { clearAuthToken, setAuthToken } from "../app/backendApi.js";
+import {
+  checkProcedureExaminerAccess,
+  clearAuthToken,
+  setAuthToken,
+} from "../app/backendApi.js";
 import { showAdminReturnDialog } from "./adminReturnDialog.js";
 import { clearSession, saveBrowserSession } from "../session/session.js";
 import logo from "../asset/images/umcons_logo.png"
@@ -309,6 +313,17 @@ function setupLoginEvents(container, stationId, type) {
       if (user.role === "moderator") {
         if (user.token) {
           setAuthToken(user.token);
+        }
+
+        try {
+          await checkProcedureExaminerAccess(stationId);
+        } catch (error) {
+          clearAuthToken();
+          showNoticeDialog({
+            title: error.status === 403 ? "Procedure Assignment Required" : "Unable to Verify Assignment",
+            message: error.message || "We could not verify your assignment. Please contact the admin or try again.",
+          });
+          return;
         }
 
         saveBrowserSession({
