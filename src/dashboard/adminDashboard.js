@@ -57,75 +57,58 @@ import {
 
 export function renderAdminDashboard(container) {
   container.innerHTML = `
-
-    <button class="back-btn back-to-home" data-admin-action="back-to-home">
-      ← Back
-    </button>
-      
-    <section class="dashboard admin-dashboard">
-      <h1>Admin Dashboard</h1>
-      <p>Manage stations, users, checklist items, and student questions.</p>
-
-      <div class="dashboard-grid admin-menu">
-        <button class="dashboard-card" data-admin-action="create-station">
-          Create Station
-        </button>
-
-        <button class="dashboard-card" data-admin-action="view-stations">
-          View Stations
-        </button>
-
-        <button class="dashboard-card" data-admin-action="users">
-          Users
-        </button>
-
-        <button class="dashboard-card" data-admin-action="add-user">
-          Add User
-        </button>
-
-        <button class="dashboard-card" data-admin-action="examiners-configuration">
-          Examiners Configuration
-        </button>
-
-        <button class="dashboard-card" data-admin-action="global-assessment-configuration">
-          Viva &amp; Research Configuration
-        </button>
-
-        <button class="dashboard-card" data-admin-action="submission-monitor">
-          Submission Monitor
-        </button>
-
-        <button class="dashboard-card" data-admin-action="combined-results">
-          Combined Station Results
-        </button>
-      </div>
-
-      <div id="admin-content">
-        <p>Select an admin action above.</p>
-      </div>
+    <section class="admin-workspace">
+      <aside class="admin-sidebar">
+        <div class="admin-sidebar-brand">CAOSCE <small>Administration</small></div>
+        <nav class="admin-menu" aria-label="Admin navigation">
+          <button data-admin-action="overview" class="active">Overview</button>
+          <span class="admin-nav-label">MANAGEMENT</span>
+          <button data-admin-action="view-stations">Stations</button>
+          <button data-admin-action="users">Users</button>
+          <button data-admin-action="examiners-configuration">Examiner Assignments</button>
+          <span class="admin-nav-label">ASSESSMENTS</span>
+          <button data-admin-action="global-assessment-configuration">Viva &amp; Research</button>
+          <button data-admin-action="submission-monitor">Submission Monitor</button>
+          <button data-admin-action="combined-results">Combined Results</button>
+        </nav>
+        <div class="admin-sidebar-bottom">
+          <button data-admin-action="create-station">+ Create Station</button>
+          <button data-admin-action="add-user">+ Add User</button>
+          <button class="admin-back-home" data-admin-action="back-to-home">← Home</button>
+        </div>
+      </aside>
+      <main class="admin-main">
+        <header class="admin-topbar"><div><span>Administration</span><h1>Admin Dashboard</h1></div></header>
+        <div id="admin-content"></div>
+      </main>
     </section>
   `;
 
-  setupAdminEvents();
+  setupAdminEvents(container);
 }
 
 // second level
-function setupAdminEvents() {
-  const container = document.querySelector("#content");
-  const backBtn = container.querySelector(".back-to-home");
+function setupAdminEvents(container) {
+  const backBtn = container.querySelector(".admin-back-home");
   backBtn.addEventListener("click", () => {
     clearAuthToken();
     renderHomePage(container);
   });
 
-  const adminMenu = document.querySelector(".admin-menu");
-  const adminContent = document.querySelector("#admin-content");
+  const adminMenu = container.querySelector(".admin-menu");
+  const adminContent = container.querySelector("#admin-content");
+  renderAdminOverview(adminContent);
 
   adminMenu.addEventListener("click", (e) => {
     const btn = e.target.closest("button");
     if (!btn) return;
 
     const page = btn.dataset.adminAction;
+    if (page !== "create-station" && page !== "add-user" && page !== "back-to-home") {
+      adminMenu.querySelectorAll("button").forEach((item) => item.classList.toggle("active", item === btn));
+    }
+
+    if (page === "overview") renderAdminOverview(adminContent);
 
     if (page === "create-station") {
       showCreateStationModal();
@@ -160,6 +143,33 @@ function setupAdminEvents() {
     }
 
   });
+}
+
+function renderAdminOverview(container) {
+  const stations = Object.values(getAllStations());
+  const users = getAllUsers();
+  const students = users.filter((user) => user.role === "student").length;
+  const moderators = users.filter((user) => user.role === "moderator").length;
+  container.innerHTML = `
+    <section class="admin-overview">
+      <div class="admin-welcome"><div><h2>Welcome to your workspace</h2><p>Manage exam stations, users, and assessment progress.</p></div></div>
+      <div class="admin-stat-grid">
+        <article><span>Stations</span><strong>${stations.length}</strong></article>
+        <article><span>Students</span><strong>${students}</strong></article>
+        <article><span>Moderators</span><strong>${moderators}</strong></article>
+      </div>
+      <h2 class="admin-section-title">Quick access</h2>
+      <div class="admin-quick-grid">
+        <button data-admin-action="view-stations"><strong>Stations</strong><span>Manage stations and assessment content</span></button>
+        <button data-admin-action="users"><strong>Users</strong><span>View and manage users accounts</span></button>
+        <button data-admin-action="submission-monitor"><strong>Submission Monitor</strong><span>Track station assessment completion</span></button>
+        <button data-admin-action="combined-results"><strong>Combined Results</strong><span>Review student performance across stations</span></button>
+      </div>
+    </section>`;
+  container.querySelectorAll("[data-admin-action]").forEach((button) => button.addEventListener("click", () => {
+    const navButton = document.querySelector(`.admin-menu [data-admin-action="${button.dataset.adminAction}"]`);
+    navButton?.click();
+  }));
 }
 
 async function renderGlobalAssessmentConfiguration(container) {
