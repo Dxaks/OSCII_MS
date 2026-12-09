@@ -1,11 +1,12 @@
-import { getStudentByAdmissionNo } from "../app/users.js";
+import { getStudentByAdmissionNo, getAllUsers } from "../app/users.js";
 import { showNoticeDialog, showConfirmDialog } from "../utilities/utility.js";
 import { createResultAndWait } from "../app/result.js";
 import { renderProcedurePage } from "./examinerDashboard.js";
 import { renderLoginPage } from "./loginPage.js";
 import logo from "../asset/icons/account-circle.svg";
-import { clearAuthToken } from "../app/backendApi.js";
+import { clearAuthToken, getStationResults } from "../app/backendApi.js";
 import { updateBrowserSession } from "../session/session.js";
+import { renderGlobalAssessmentView } from "./globalAssessment.js";
 
 export function renderProcedureInfo(container, station, moderator, type) {
   updateBrowserSession({
@@ -332,6 +333,32 @@ container.innerHTML = `
 
   setupProcedureInfoEvents(container, station, moderator, type);
 
+  container.querySelector(".sidebar-navigation").addEventListener("click", (event) => {
+    const button = event.target.closest(".sidebar-link");
+    const view = button?.dataset.view;
+    if (!button) return;
+
+    if (view === "candidates") {
+      showProcedureCandidates(container, station);
+      return;
+    }
+    if (!["procedure", "viva", "research"].includes(view)) return;
+
+    container.querySelectorAll(".sidebar-link").forEach((link) => {
+      link.classList.toggle("active", link === button);
+    });
+
+    if (view === "procedure") {
+      renderProcedureInfo(container, station, moderator, type);
+      return;
+    }
+
+    renderGlobalAssessmentView(
+      container.querySelector(".assessment-main"),
+      view,
+    );
+  });
+
   const logout = container.querySelector(".logout-btn");
   logout.addEventListener("click", () => {
     showConfirmDialog({
@@ -344,6 +371,81 @@ container.innerHTML = `
       },
     });
   });
+}
+
+async function showProcedureCandidates(container, station) {
+  const existing = container.querySelector(".candidates-modal-overlay");
+  if (existing) existing.remove();
+
+  const overlay = document.createElement("div");
+  overlay.className = "modal-overlay candidates-modal-overlay";
+  overlay.innerHTML = `
+    <section class="candidates-modal" role="dialog" aria-modal="true" aria-labelledby="candidates-modal-title">
+      <header class="candidates-modal-header">
+        <div>
+          <h2 id="candidates-modal-title">Graded Candidates</h2>
+          <p>${station.procedureName || station.name || "Procedure station"}</p>
+        </div>
+        <button class="close-modal-btn candidates-modal-close" type="button" aria-label="Close">&times;</button>
+      </header>
+      <div class="candidates-table-wrap"><p class="candidates-loading">Loading graded candidates…</p></div>
+    </section>
+  `;
+  container.append(overlay);
+
+  const close = () => overlay.remove();
+  overlay.querySelector(".candidates-modal-close").addEventListener("click", close);
+  overlay.addEventListener("click", (event) => {
+    if (event.target === overlay) close();
+  });
+  const onKeydown = (event) => {
+    if (event.key === "Escape" && overlay.isConnected) {
+      close();
+      document.removeEventListener("keydown", onKeydown);
+    }
+  };
+  document.addEventListener("keydown", onKeydown);
+
+  try {
+    const { results = [] } = await getStationResults(station.id);
+    if (!overlay.isConnected) return;
+    const graded = results.filter((result) => result.status?.procedure === "completed");
+    const studentsById = new Map(getAllUsers().map((user) => [user.id, user]));
+    const rows = graded
+      .map((result) => ({ result, student: studentsById.get(result.studentId) }))
+      .filter(({ student }) => student?.role === "student")
+      .sort((a, b) => String(a.student.admissionNo || "").localeCompare(String(b.student.admissionNo || "")));
+
+    const tableWrap = overlay.querySelector(".candidates-table-wrap");
+    if (!rows.length) {
+      tableWrap.innerHTML = '<p class="candidates-empty">No students have been graded on this procedure station yet.</p>';
+      return;
+    }
+
+    tableWrap.innerHTML = `
+      <table class="candidates-table">
+        <thead><tr><th>S/N</th><th>Name</th><th>Admission No.</th><th>Station Status</th></tr></thead>
+        <tbody>${rows.map(({ student }) => `
+          <tr>
+            <td></td>
+            <td>${escapeHtml(`${student.firstname || ""} ${student.surname || ""}`.trim())}</td>
+            <td>${escapeHtml(student.admissionNo || "—")}</td>
+            <td><span class="candidate-graded-status">Graded</span></td>
+          </tr>`).join("")}</tbody>
+      </table>`;
+    tableWrap.querySelectorAll("tbody tr").forEach((row, index) => {
+      row.firstElementChild.textContent = String(index + 1);
+    });
+  } catch (error) {
+    const tableWrap = overlay.querySelector(".candidates-table-wrap");
+    if (tableWrap) tableWrap.innerHTML = `<p class="candidates-error">${escapeHtml(error.message || "Could not load graded candidates. Please try again.")}</p>`;
+  }
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[character]);
 }
 
 function setupProcedureInfoEvents(container, station, moderator, type) {

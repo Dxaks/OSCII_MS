@@ -50,7 +50,9 @@ import {
   createStationRemote,
   createQuestionRemote,
   createProcedureItemRemote,
-  updateStationRemote
+  updateStationRemote,
+  getGlobalAssessments,
+  updateGlobalAssessmentConfig,
 } from "../app/backendApi.js";
 
 export function renderAdminDashboard(container) {
@@ -83,6 +85,10 @@ export function renderAdminDashboard(container) {
 
         <button class="dashboard-card" data-admin-action="examiners-configuration">
           Examiners Configuration
+        </button>
+
+        <button class="dashboard-card" data-admin-action="global-assessment-configuration">
+          Viva &amp; Research Configuration
         </button>
 
         <button class="dashboard-card" data-admin-action="submission-monitor">
@@ -141,6 +147,10 @@ function setupAdminEvents() {
       renderExaminersConfiguration(adminContent);
     }
 
+    if (page === "global-assessment-configuration") {
+      renderGlobalAssessmentConfiguration(adminContent);
+    }
+
   if (page === "submission-monitor") {
       renderSubmissionMonitor(adminContent);
     }
@@ -150,6 +160,98 @@ function setupAdminEvents() {
     }
 
   });
+}
+
+async function renderGlobalAssessmentConfiguration(container) {
+  container.replaceChildren();
+  const section = document.createElement("section");
+  section.className = "admin-page global-assessment-configuration";
+  const heading = document.createElement("h2");
+  heading.textContent = "Viva & Research Configuration";
+  const intro = document.createElement("p");
+  intro.textContent = "Enable each student-level assessment and set its maximum whole-number mark. Settings lock after its first result is saved.";
+  const state = document.createElement("p");
+  state.className = "global-assessment-config-state";
+  state.textContent = "Loading configuration…";
+  const configList = document.createElement("div");
+  configList.className = "global-assessment-config-list";
+  section.append(heading, intro, state, configList);
+  container.appendChild(section);
+
+  try {
+    const { configs = [] } = await getGlobalAssessments();
+    if (!section.isConnected) return;
+    state.textContent = "";
+
+    ["viva", "research"].forEach((assessmentType) => {
+      const config = configs.find((item) => item.assessmentType === assessmentType) || {
+        assessmentType,
+        enabled: false,
+        maximumMark: 10,
+        locked: false,
+      };
+      const form = document.createElement("form");
+      form.className = "global-assessment-config-form";
+      const title = document.createElement("h3");
+      title.textContent = assessmentType === "viva" ? "Viva" : "Research";
+      const enabledLabel = document.createElement("label");
+      const enabledInput = document.createElement("input");
+      enabledInput.type = "checkbox";
+      enabledInput.name = "enabled";
+      enabledInput.checked = config.enabled;
+      enabledInput.disabled = config.locked;
+      enabledLabel.append(enabledInput, document.createTextNode(" Enabled"));
+
+      const markLabel = document.createElement("label");
+      markLabel.textContent = "Maximum mark (whole number)";
+      const markInput = document.createElement("input");
+      markInput.type = "number";
+      markInput.name = "maximumMark";
+      markInput.min = "1";
+      markInput.step = "1";
+      markInput.required = true;
+      markInput.value = String(config.maximumMark);
+      markInput.disabled = config.locked;
+      markLabel.appendChild(markInput);
+
+      const saveButton = document.createElement("button");
+      saveButton.type = "submit";
+      saveButton.className = "primary-btn";
+      saveButton.textContent = "Save Settings";
+      saveButton.disabled = config.locked;
+      form.append(title, enabledLabel, markLabel, saveButton);
+
+      if (config.locked) {
+        const lockedMessage = document.createElement("p");
+        lockedMessage.textContent = "Locked: a result has already been recorded.";
+        form.appendChild(lockedMessage);
+      }
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        saveButton.disabled = true;
+        state.textContent = `Saving ${assessmentType} settings…`;
+        try {
+          await updateGlobalAssessmentConfig(assessmentType, {
+            enabled: enabledInput.checked,
+            maximumMark: Number(markInput.value),
+          });
+          notyf.success(`${assessmentType === "viva" ? "Viva" : "Research"} settings saved.`);
+          await renderGlobalAssessmentConfiguration(container);
+        } catch (error) {
+          notyf.error(error.message || "Failed to save assessment settings.");
+          saveButton.disabled = config.locked;
+          state.textContent = "Settings were not changed.";
+          if (error.status === 409) {
+            await renderGlobalAssessmentConfiguration(container);
+          }
+        }
+      });
+      configList.appendChild(form);
+    });
+  } catch (error) {
+    state.textContent = error.message || "Could not load assessment configuration.";
+  }
 }
 
 function renderExaminersConfiguration(container) {
@@ -1877,10 +1979,11 @@ function renderCombinedResults(container) {
     state.textContent = "Loading latest results…";
 
     try {
-      const { results = [] } = await apiRequest("/results", {
-        method: "GET",
-      });
-      renderCombinedResultTable(table, stations, results);
+      const [{ results = [] }, globalAssessments] = await Promise.all([
+        apiRequest("/results", { method: "GET" }),
+        getGlobalAssessments(),
+      ]);
+      renderCombinedResultTable(table, stations, results, globalAssessments);
       state.textContent = `Updated ${new Date().toLocaleTimeString()}`;
     } catch (error) {
       state.textContent = "Could not load the latest results.";
@@ -1909,8 +2012,17 @@ function renderCombinedResults(container) {
   }, 15000);
 }
 
-function renderCombinedResultTable(table, stations, results) {
-  const students = getAllUsers().filter((user) => user.role === "student");
+function renderCombinedResultTable(table, stations, results, globalAssessments) {
+  const students = globalAssessments.students || [];
+  const globalConfigByType = new Map(
+    (globalAssessments.configs || []).map((config) => [config.assessmentType, config]),
+  );
+  const globalResultByStudentAndType = new Map(
+    (globalAssessments.results || []).map((result) => [
+      `${result.studentId}:${result.assessmentType}`,
+      result,
+    ]),
+  );
   const resultsByStudentAndStation = new Map(
     results.map((result) => [
       `${result.studentId}:${result.stationId}`,
@@ -1930,6 +2042,14 @@ function renderCombinedResultTable(table, stations, results) {
     cell.colSpan = 4;
     cell.textContent = station.name;
     cell.classList.add("station-group-end");
+    stationHeaderRow.appendChild(cell);
+  });
+
+  ["Viva Score", "Research Score"].forEach((label) => {
+    const cell = document.createElement("th");
+    cell.rowSpan = 2;
+    cell.textContent = label;
+    cell.classList.add("global-assessment-result-header");
     stationHeaderRow.appendChild(cell);
   });
 
@@ -1987,6 +2107,25 @@ function renderCombinedResultTable(table, stations, results) {
         if (index === 3) cell.classList.add("station-group-end");
         row.appendChild(cell);
       });
+    }
+
+    for (const assessmentType of ["viva", "research"]) {
+      const config = globalConfigByType.get(assessmentType);
+      const globalResult = globalResultByStudentAndType.get(
+        `${student.id}:${assessmentType}`,
+      );
+      let value = "N/A";
+      if (config?.enabled) {
+        const maximumMark = globalResult?.maximumMark ?? config.maximumMark;
+        const score = globalResult?.score ?? 0;
+        totalEarned += score;
+        totalPossible += maximumMark;
+        value = globalResult ? `${score} / ${maximumMark}` : `Not recorded / ${maximumMark}`;
+      }
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      cell.classList.add("global-assessment-result-cell");
+      row.appendChild(cell);
     }
 
     const cumulativePercentage = totalPossible > 0

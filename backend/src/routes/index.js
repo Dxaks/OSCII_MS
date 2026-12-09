@@ -1,7 +1,15 @@
 import { Router } from "express";
 import { hashPassword, signToken, verifyPassword, verifyToken } from "../lib/auth.js";
 import { toCsv } from "../lib/csv.js";
-import { makeId, readDb, updateDb, updateResultById, createResultIfNotExists } from "../store/db.js";
+import {
+  makeId,
+  readDb,
+  updateDb,
+  updateResultById,
+  createResultIfNotExists,
+  updateGlobalAssessmentConfig,
+  saveGlobalAssessmentResult,
+} from "../store/db.js";
 import { formatScore, getStationScoreMetrics } from "../../../shared/scoring.js";
 
 const router = Router();
@@ -14,7 +22,8 @@ router.get("/bootstrap", async (_req, res) => {
   const db = await readDb();
   // The client needs station metadata before login to render the entry flow,
   // but password hashes must never be part of that public snapshot.
-  res.json({ ...db, users: db.users.map(sanitizeUser) });
+  const { assessmentConfigs, globalAssessmentResults, ...publicSnapshot } = db;
+  res.json({ ...publicSnapshot, users: db.users.map(sanitizeUser) });
 });
 
 router.post("/bootstrap", requireAuth, requireRole("admin"), async (req, res) => {
@@ -637,12 +646,172 @@ router.get("/results/:id", requireAuth, async (req, res) => {
   return res.json({ result });
 });
 
+router.get("/global-assessments", requireAuth, async (req, res) => {
+  const db = await readDb();
+  if (!["admin", "moderator"].includes(req.auth.role)) {
+    return res.status(403).json({ message: "Only admins and moderators may access these assessments." });
+  }
+
+  const account = db.users.find((user) => user.id === req.auth.sub);
+  if (!account || account.role !== req.auth.role) {
+    return res.status(403).json({ message: "This account no longer has access to these assessments." });
+  }
+
+  const students = db.users
+    .filter((user) => user.role === "student")
+    .map((student) => {
+      const ready = db.stations.length > 0 && db.stations.every((station) => {
+        const result = db.results.find(
+          (candidate) =>
+            candidate.studentId === student.id && candidate.stationId === station.id,
+        );
+        return (
+          result?.status?.procedure === "completed" &&
+          result?.status?.question === "completed"
+        );
+      });
+
+      return {
+        id: student.id,
+        firstname: student.firstname,
+        surname: student.surname,
+        admissionNo: student.admissionNo,
+        ready,
+      };
+    });
+
+  const lockedTypes = new Set(
+    db.globalAssessmentResults.map((result) => result.assessmentType),
+  );
+  const configs = db.assessmentConfigs.map((config) => ({
+    ...config,
+    locked: config.locked || lockedTypes.has(config.assessmentType),
+  }));
+
+  return res.json({
+    configs,
+    results: db.globalAssessmentResults,
+    students,
+  });
+});
+
+router.patch(
+  "/global-assessments/config/:type",
+  requireAuth,
+  requireRole("admin"),
+  async (req, res) => {
+    const assessmentType = req.params.type;
+    const { enabled, maximumMark } = req.body || {};
+    if (
+      !["viva", "research"].includes(assessmentType) ||
+      typeof enabled !== "boolean" ||
+      !Number.isSafeInteger(maximumMark) ||
+      maximumMark < 1 ||
+      maximumMark > 2147483647
+    ) {
+      return res.status(400).json({
+        message: "Provide enabled and a positive whole-number maximumMark for Viva or Research.",
+      });
+    }
+
+    try {
+      const outcome = await updateGlobalAssessmentConfig(assessmentType, {
+        enabled,
+        maximumMark,
+      });
+      if (outcome.notFound) {
+        return res.status(404).json({ message: "Assessment configuration not found." });
+      }
+      if (outcome.locked) {
+        return res.status(409).json({
+          message: `The ${assessmentType} configuration is locked because a result has already been recorded.`,
+          config: outcome.config,
+        });
+      }
+      return res.json({ config: outcome.config });
+    } catch (error) {
+      console.error("Failed to update global assessment configuration:", error);
+      return res.status(500).json({ message: "Failed to update assessment configuration." });
+    }
+  },
+);
+
+router.put(
+  "/global-assessments/:type/:studentId",
+  requireAuth,
+  requireRole("moderator"),
+  async (req, res) => {
+    const assessmentType = req.params.type;
+    const { score, revision } = req.body || {};
+    if (
+      !["viva", "research"].includes(assessmentType) ||
+      !Number.isSafeInteger(score) ||
+      !Number.isSafeInteger(revision) ||
+      revision < 0 ||
+      revision > 2147483647
+    ) {
+      return res.status(400).json({
+        message: "Provide a Viva or Research assessment, a whole-number score, and a valid revision.",
+      });
+    }
+
+    try {
+      const outcome = await saveGlobalAssessmentResult({
+        assessmentType,
+        studentId: req.params.studentId,
+        score,
+        expectedRevision: revision,
+        assessedBy: req.auth.sub,
+      });
+      if (outcome.forbidden) {
+        return res.status(403).json({ message: "Only an active moderator may record this assessment." });
+      }
+      if (outcome.studentNotFound) {
+        return res.status(404).json({ message: "Student not found." });
+      }
+      if (outcome.disabled) {
+        return res.status(409).json({ message: `The ${assessmentType} assessment is not enabled.` });
+      }
+      if (outcome.invalidScore) {
+        return res.status(400).json({
+          message: `Score must be a whole number from 0 to ${outcome.maximumMark}.`,
+        });
+      }
+      if (outcome.notReady) {
+        return res.status(409).json({
+          message: "This student must complete the procedure and question assessments at every station before Viva or Research can be recorded.",
+        });
+      }
+      if (outcome.conflict) {
+        return res.status(409).json({
+          message: "Another moderator updated this student's assessment. Reload the latest result before making another change.",
+          result: outcome.current,
+          revision: outcome.current?.revision ?? 0,
+        });
+      }
+      return res.json({ result: outcome.result });
+    } catch (error) {
+      console.error("Failed to save global assessment:", error);
+      return res.status(500).json({ message: "Failed to save assessment." });
+    }
+  },
+);
+
 router.get("/results.csv", requireAuth, async (_req, res) => {
   const db = await readDb();
   const stations = db.stations;
   const resultsByStudentStation = new Map(
     db.results.map((result) => [
       `${result.studentId}:${result.stationId}`,
+      result,
+    ]),
+  );
+  const configs = new Map(
+    db.assessmentConfigs.map((config) => [config.assessmentType, config]),
+  );
+  const globalResults = new Map(
+    db.globalAssessmentResults.map((result) => [
+      `${result.studentId}:${result.assessmentType}`,
       result,
     ]),
   );
@@ -670,6 +839,25 @@ router.get("/results.csv", requireAuth, async (_req, res) => {
         row[`${prefix} - Procedure Percentage`] = formatPercentage(metrics.procedurePercentage);
         row[`${prefix} - Question Score`] = metrics.questionEarned.toFixed(2);
         row[`${prefix} - Question Percentage`] = formatPercentage(metrics.questionPercentage);
+      }
+
+      for (const assessmentType of ["viva", "research"]) {
+        const config = configs.get(assessmentType);
+        const result = globalResults.get(`${student.id}:${assessmentType}`);
+        const label = assessmentType === "viva" ? "Viva" : "Research";
+        if (config?.enabled) {
+          const maximumMark = result?.maximumMark ?? config.maximumMark;
+          const score = result?.score ?? 0;
+          cumulativeEarned += score;
+          cumulativeMaximum += maximumMark;
+          row[`${label} Score`] = `${score} / ${maximumMark}`;
+          row[`${label} Percentage`] = formatPercentage(
+            maximumMark > 0 ? (score / maximumMark) * 100 : null,
+          );
+        } else {
+          row[`${label} Score`] = "N/A";
+          row[`${label} Percentage`] = "N/A";
+        }
       }
 
       const cumulativePercentage = cumulativeMaximum > 0

@@ -196,6 +196,28 @@ export async function getResultRemote(resultId) {
   return apiRequest(`/results/${resultId}`, { method: "GET" });
 }
 
+export async function getStationResults(stationId) {
+  return apiRequest(`/stations/${stationId}/results`, { method: "GET" });
+}
+
+export async function getGlobalAssessments() {
+  return apiRequest("/global-assessments", { method: "GET" });
+}
+
+export async function updateGlobalAssessmentConfig(assessmentType, config) {
+  return apiRequest(`/global-assessments/config/${assessmentType}`, {
+    method: "PATCH",
+    body: config,
+  });
+}
+
+export async function saveGlobalAssessment(assessmentType, studentId, payload) {
+  return apiRequest(`/global-assessments/${assessmentType}/${studentId}`, {
+    method: "PUT",
+    body: payload,
+  });
+}
+
 export async function syncUsersSnapshot(users) {
   return apiRequest("/users/snapshot", {
     method: "POST",

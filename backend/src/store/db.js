@@ -97,6 +97,48 @@ export async function ensureDb() {
       ADD COLUMN IF NOT EXISTS question_revision integer NOT NULL DEFAULT 0
     `);
 
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS global_assessment_configs (
+        assessment_type text PRIMARY KEY CHECK (assessment_type IN ('viva', 'research')),
+        enabled boolean NOT NULL DEFAULT false,
+        maximum_mark integer NOT NULL DEFAULT 10 CHECK (maximum_mark > 0),
+        locked boolean NOT NULL DEFAULT false,
+        updated_at timestamptz NOT NULL DEFAULT now()
+      );
+    `);
+    await client.query(`
+      ALTER TABLE global_assessment_configs
+      ADD COLUMN IF NOT EXISTS locked boolean NOT NULL DEFAULT false
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS global_assessment_results (
+        id text PRIMARY KEY,
+        student_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        assessment_type text NOT NULL CHECK (assessment_type IN ('viva', 'research')),
+        score integer NOT NULL CHECK (score >= 0),
+        maximum_mark integer NOT NULL CHECK (maximum_mark > 0),
+        revision integer NOT NULL DEFAULT 1,
+        assessed_by text REFERENCES users(id) ON DELETE SET NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        UNIQUE(student_id, assessment_type),
+        CHECK (score <= maximum_mark)
+      );
+    `);
+    await client.query(`
+      INSERT INTO global_assessment_configs (assessment_type, enabled, maximum_mark)
+      VALUES ('viva', false, 10), ('research', false, 10)
+      ON CONFLICT (assessment_type) DO NOTHING
+    `);
+    await client.query(`
+      UPDATE global_assessment_configs config
+      SET locked = true
+      WHERE EXISTS (
+        SELECT 1 FROM global_assessment_results result
+        WHERE result.assessment_type = config.assessment_type
+      )
+    `);
+
     await client.query("COMMIT");
     schemaReady = true;
   } catch (error) {
@@ -193,11 +235,19 @@ export async function readDb(queryClient = pool) {
   const resultsResult = await queryClient.query(
     "SELECT * FROM results ORDER BY created_at ASC"
   );
+  const assessmentConfigsResult = await queryClient.query(
+    "SELECT * FROM global_assessment_configs ORDER BY assessment_type ASC",
+  );
+  const globalAssessmentResultsResult = await queryClient.query(
+    "SELECT * FROM global_assessment_results ORDER BY created_at ASC",
+  );
 
   return {
     users: usersResult.rows.map(mapUserRow),
     stations: stationsResult.rows.map(mapStationRow),
     results: resultsResult.rows.map(mapResultRow),
+    assessmentConfigs: assessmentConfigsResult.rows.map(mapAssessmentConfigRow),
+    globalAssessmentResults: globalAssessmentResultsResult.rows.map(mapGlobalAssessmentResultRow),
   };
 }
 
@@ -213,13 +263,26 @@ export async function writeDb(db, queryClient = null) {
     users,
     stations,
   );
+  const assessmentConfigs = normalizeCollection(db?.assessmentConfigs);
+  const globalAssessmentResults = filterValidGlobalAssessmentResults(
+    dedupeGlobalAssessmentResults(normalizeCollection(db?.globalAssessmentResults)),
+    users,
+  );
 
   const ownsClient = queryClient == null;
   const client = queryClient || await pool.connect();
 
   try {
     await client.query("BEGIN");
-    await client.query("TRUNCATE TABLE results, stations, users RESTART IDENTITY CASCADE");
+    await client.query(`
+      TRUNCATE TABLE
+        global_assessment_results,
+        global_assessment_configs,
+        results,
+        stations,
+        users
+      RESTART IDENTITY CASCADE
+    `);
 
     for (const user of users) {
       await client.query(
@@ -336,11 +399,48 @@ export async function writeDb(db, queryClient = null) {
       );
     }
 
+    for (const config of assessmentConfigs) {
+      if (!["viva", "research"].includes(config.assessmentType ?? config.assessment_type)) continue;
+      await client.query(
+        `INSERT INTO global_assessment_configs (assessment_type, enabled, maximum_mark, locked, updated_at)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [
+          config.assessmentType ?? config.assessment_type,
+          Boolean(config.enabled),
+          Math.max(1, Math.trunc(Number(config.maximumMark ?? config.maximum_mark) || 10)),
+          Boolean(config.locked),
+          config.updatedAt || config.updated_at || new Date().toISOString(),
+        ],
+      );
+    }
+
+    for (const result of globalAssessmentResults) {
+      await client.query(
+        `INSERT INTO global_assessment_results (
+          id, student_id, assessment_type, score, maximum_mark, revision,
+          assessed_by, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [
+          result.id || makeId(),
+          result.studentId,
+          result.assessmentType,
+          result.score,
+          result.maximumMark,
+          result.revision,
+          result.assessedBy || null,
+          result.createdAt || new Date().toISOString(),
+          result.updatedAt || new Date().toISOString(),
+        ],
+      );
+    }
+
     await client.query("COMMIT");
     return structuredClone({
       users: users.map(normalizeUserLike),
       stations: stations.map(normalizeStationLike),
       results: results.map(normalizeResultLike),
+      assessmentConfigs: assessmentConfigs.map(normalizeAssessmentConfigLike),
+      globalAssessmentResults: globalAssessmentResults.map(normalizeGlobalAssessmentResultLike),
     });
   } catch (error) {
     await client.query("ROLLBACK");
@@ -352,7 +452,10 @@ export async function writeDb(db, queryClient = null) {
   }
 }
 
-export async function updateDb(mutator, { preserveResults = true } = {}) {
+export async function updateDb(
+  mutator,
+  { preserveResults = true, preserveGlobalAssessments = true } = {},
+) {
   await ensureDb();
   const client = await pool.connect();
   let lockAcquired = false;
@@ -373,8 +476,214 @@ export async function updateDb(mutator, { preserveResults = true } = {}) {
     if (preserveResults) {
       nextDb.results = db.results;
     }
+    if (preserveGlobalAssessments) {
+      nextDb.assessmentConfigs = db.assessmentConfigs;
+      nextDb.globalAssessmentResults = db.globalAssessmentResults;
+    }
 
     return await writeDb(nextDb, client);
+  } finally {
+    if (lockAcquired) {
+      await releaseWriteLock(client, false);
+    } else {
+      client.release();
+    }
+  }
+}
+
+export async function updateGlobalAssessmentConfig(assessmentType, config) {
+  await ensureDb();
+  const client = await pool.connect();
+  let lockAcquired = false;
+  let transactionStarted = false;
+
+  try {
+    await acquireWriteLock(client, false);
+    lockAcquired = true;
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    const existingConfig = await client.query(
+      "SELECT * FROM global_assessment_configs WHERE assessment_type = $1 FOR UPDATE",
+      [assessmentType],
+    );
+    if (existingConfig.rowCount === 0) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return { notFound: true };
+    }
+
+    if (existingConfig.rows[0].locked) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return {
+        locked: true,
+        config: mapAssessmentConfigRow(existingConfig.rows[0]),
+      };
+    }
+
+    const updated = await client.query(
+      `UPDATE global_assessment_configs
+       SET enabled = $2, maximum_mark = $3, updated_at = NOW()
+       WHERE assessment_type = $1
+       RETURNING *`,
+      [assessmentType, config.enabled, config.maximumMark],
+    );
+    await client.query("COMMIT");
+    transactionStarted = false;
+    return { config: mapAssessmentConfigRow(updated.rows[0]) };
+  } catch (error) {
+    if (transactionStarted) await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    if (lockAcquired) {
+      await releaseWriteLock(client, false);
+    } else {
+      client.release();
+    }
+  }
+}
+
+export async function saveGlobalAssessmentResult({
+  assessmentType,
+  studentId,
+  score,
+  expectedRevision,
+  assessedBy,
+}) {
+  await ensureDb();
+  const client = await pool.connect();
+  let lockAcquired = false;
+  let transactionStarted = false;
+
+  try {
+    // This exclusive lock coordinates scoring with config changes and station
+    // result saves, making the readiness check and first score one operation.
+    await acquireWriteLock(client, false);
+    lockAcquired = true;
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    const userResult = await client.query(
+      "SELECT role FROM users WHERE id = $1",
+      [assessedBy],
+    );
+    if (userResult.rows[0]?.role !== "moderator") {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return { forbidden: true };
+    }
+
+    const studentResult = await client.query(
+      "SELECT role FROM users WHERE id = $1",
+      [studentId],
+    );
+    if (studentResult.rows[0]?.role !== "student") {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return { studentNotFound: true };
+    }
+
+    const configResult = await client.query(
+      "SELECT * FROM global_assessment_configs WHERE assessment_type = $1 FOR UPDATE",
+      [assessmentType],
+    );
+    const config = configResult.rows[0];
+    if (!config || !config.enabled) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return { disabled: true };
+    }
+    if (!Number.isInteger(score) || score < 0 || score > config.maximum_mark) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return { invalidScore: true, maximumMark: config.maximum_mark };
+    }
+
+    const currentResult = await client.query(
+      `SELECT * FROM global_assessment_results
+       WHERE student_id = $1 AND assessment_type = $2
+       FOR UPDATE`,
+      [studentId, assessmentType],
+    );
+    const current = currentResult.rows[0];
+
+    if (!current) {
+      const stationsResult = await client.query("SELECT id FROM stations");
+      if (stationsResult.rowCount === 0) {
+        await client.query("ROLLBACK");
+        transactionStarted = false;
+        return { notReady: true };
+      }
+      const incompleteResult = await client.query(
+        `SELECT 1
+         FROM stations station
+         LEFT JOIN results result
+           ON result.station_id = station.id AND result.student_id = $1
+         WHERE result.id IS NULL
+            OR result.status ->> 'procedure' IS DISTINCT FROM 'completed'
+            OR result.status ->> 'question' IS DISTINCT FROM 'completed'
+         LIMIT 1`,
+        [studentId],
+      );
+      if (incompleteResult.rowCount > 0) {
+        await client.query("ROLLBACK");
+        transactionStarted = false;
+        return { notReady: true };
+      }
+    }
+
+    if ((!current && expectedRevision !== 0) ||
+        (current && Number(current.revision) !== expectedRevision)) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+      return {
+        conflict: true,
+        current: current ? mapGlobalAssessmentResultRow(current) : null,
+      };
+    }
+
+    let savedResult;
+    if (current) {
+      await client.query(
+        `UPDATE global_assessment_configs
+         SET locked = true, updated_at = NOW()
+         WHERE assessment_type = $1`,
+        [assessmentType],
+      );
+      const updated = await client.query(
+        `UPDATE global_assessment_results
+         SET score = $3, maximum_mark = $4, assessed_by = $5,
+             revision = revision + 1, updated_at = NOW()
+         WHERE student_id = $1 AND assessment_type = $2
+         RETURNING *`,
+        [studentId, assessmentType, score, config.maximum_mark, assessedBy],
+      );
+      savedResult = mapGlobalAssessmentResultRow(updated.rows[0]);
+    } else {
+      await client.query(
+        `UPDATE global_assessment_configs
+         SET locked = true, updated_at = NOW()
+         WHERE assessment_type = $1`,
+        [assessmentType],
+      );
+      const inserted = await client.query(
+        `INSERT INTO global_assessment_results (
+           id, student_id, assessment_type, score, maximum_mark, revision,
+           assessed_by, created_at, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,1,$6,NOW(),NOW())
+         RETURNING *`,
+        [makeId(), studentId, assessmentType, score, config.maximum_mark, assessedBy],
+      );
+      savedResult = mapGlobalAssessmentResultRow(inserted.rows[0]);
+    }
+
+    await client.query("COMMIT");
+    transactionStarted = false;
+    return { result: savedResult };
+  } catch (error) {
+    if (transactionStarted) await client.query("ROLLBACK");
+    throw error;
   } finally {
     if (lockAcquired) {
       await releaseWriteLock(client, false);
@@ -470,6 +779,30 @@ function mapResultRow(row) {
     procedureScores: parseJson(row.procedure_scores, {}),
     procedureRevision: Number(row.procedure_revision || 0),
     questionRevision: Number(row.question_revision || 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapAssessmentConfigRow(row) {
+  return {
+    assessmentType: row.assessment_type,
+    enabled: Boolean(row.enabled),
+    maximumMark: Number(row.maximum_mark),
+    locked: Boolean(row.locked),
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapGlobalAssessmentResultRow(row) {
+  return {
+    id: row.id,
+    studentId: row.student_id,
+    assessmentType: row.assessment_type,
+    score: Number(row.score),
+    maximumMark: Number(row.maximum_mark),
+    revision: Number(row.revision),
+    assessedBy: row.assessed_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -685,6 +1018,44 @@ function dedupeResults(results) {
   return Array.from(deduped.values());
 }
 
+function dedupeGlobalAssessmentResults(results) {
+  const deduped = new Map();
+  for (const result of results) {
+    if (!result || typeof result !== "object") continue;
+    const studentId = result.studentId ?? result.student_id;
+    const assessmentType = result.assessmentType ?? result.assessment_type;
+    if (studentId && ["viva", "research"].includes(assessmentType)) {
+      deduped.set(`${studentId}:${assessmentType}`, result);
+    }
+  }
+  return [...deduped.values()];
+}
+
+function filterValidGlobalAssessmentResults(results, users) {
+  const studentIds = new Set(
+    users.filter((user) => user?.role === "student").map((user) => user.id),
+  );
+  const userIds = new Set(users.map((user) => user?.id).filter(Boolean));
+  return results.filter((result) => {
+    const score = Number(result.score);
+    const maximumMark = Number(result.maximumMark ?? result.maximum_mark);
+    return (
+      studentIds.has(result.studentId ?? result.student_id) &&
+      ["viva", "research"].includes(result.assessmentType ?? result.assessment_type) &&
+      Number.isInteger(score) &&
+      Number.isInteger(maximumMark) &&
+      maximumMark > 0 &&
+      score >= 0 &&
+      score <= maximumMark
+    );
+  }).map((result) => ({
+    ...normalizeGlobalAssessmentResultLike(result),
+    assessedBy: userIds.has(result.assessedBy ?? result.assessed_by)
+      ? result.assessedBy ?? result.assessed_by
+      : null,
+  }));
+}
+
 function filterValidResults(results, users, stations) {
   const validUserIds = new Set(users.map((user) => user?.id).filter(Boolean));
   const validStationIds = new Set(
@@ -775,5 +1146,32 @@ function normalizeResultLike(result) {
     questionRevision: Number(result.questionRevision || 0),
     createdAt: result.createdAt || new Date().toISOString(),
     updatedAt: result.updatedAt || new Date().toISOString(),
+  };
+}
+
+function normalizeAssessmentConfigLike(config) {
+  return {
+    assessmentType: config.assessmentType ?? config.assessment_type,
+    enabled: Boolean(config.enabled),
+    maximumMark: Math.max(
+      1,
+      Math.trunc(Number(config.maximumMark ?? config.maximum_mark) || 10),
+    ),
+    locked: Boolean(config.locked),
+    updatedAt: config.updatedAt || config.updated_at || new Date().toISOString(),
+  };
+}
+
+function normalizeGlobalAssessmentResultLike(result) {
+  return {
+    id: result.id || makeId(),
+    studentId: result.studentId ?? result.student_id,
+    assessmentType: result.assessmentType ?? result.assessment_type,
+    score: Number(result.score),
+    maximumMark: Number(result.maximumMark ?? result.maximum_mark),
+    revision: Math.max(1, Number(result.revision) || 1),
+    assessedBy: result.assessedBy ?? result.assessed_by ?? null,
+    createdAt: result.createdAt || result.created_at || new Date().toISOString(),
+    updatedAt: result.updatedAt || result.updated_at || new Date().toISOString(),
   };
 }
