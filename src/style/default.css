@@ -1294,8 +1294,7 @@ input[type=text] {
   display: flex;
   justify-content: center;
   align-items: center;
-  max-height: 80vh;
-  overflow-y: hidden;
+
 }
 
 .assessment-card {
@@ -1484,6 +1483,11 @@ input[type=text] {
 
 .next-btn {
   background: #2563eb;
+  color: white;
+}
+
+.question-controls .submit-btn {
+  background-color: #16a34a;
   color: white;
 }
 
@@ -1953,6 +1957,7 @@ dialog::backdrop {
 .assessment-main {
     min-width: 0;
     padding: 35px;
+    overflow: scroll;
 }
 
 .assessment-heading {
