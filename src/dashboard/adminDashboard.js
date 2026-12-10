@@ -96,16 +96,18 @@ function setupAdminEvents(container) {
   });
 
   const adminMenu = container.querySelector(".admin-menu");
+  const adminSidebar = container.querySelector(".admin-sidebar");
   const adminContent = container.querySelector("#admin-content");
   renderAdminOverview(adminContent);
 
-  adminMenu.addEventListener("click", (e) => {
+  adminSidebar.addEventListener("click", (e) => {
     const btn = e.target.closest("button");
     if (!btn) return;
 
     const page = btn.dataset.adminAction;
+    if (!page) return;
     if (page !== "create-station" && page !== "add-user" && page !== "back-to-home") {
-      adminMenu.querySelectorAll("button").forEach((item) => item.classList.toggle("active", item === btn));
+      adminMenu.querySelectorAll("button").forEach((item) => item.classList.toggle("active", item.dataset.adminAction === page));
     }
 
     if (page === "overview") renderAdminOverview(adminContent);
